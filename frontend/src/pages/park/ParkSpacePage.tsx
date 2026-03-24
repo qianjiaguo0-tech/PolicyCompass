@@ -493,6 +493,11 @@ export default function ParkSpacePage() {
                                                                     <PolarGrid stroke="#334155" />
                                                                     <PolarAngleAxis dataKey="subject" tick={{ fill: '#64748B', fontSize: 11, fontWeight: 600 }} />
                                                                     <PolarRadiusAxis angle={30} domain={[0, 100]} tick={false} axisLine={false} />
+                                                                    <RechartsTooltip
+                                                                        formatter={(value: number | string | undefined) => [`${Math.round(Number(value ?? 0))} 分`, '当前得分']}
+                                                                        labelFormatter={(label) => `${label}`}
+                                                                        contentStyle={{ borderRadius: 10, border: '1px solid #334155', fontSize: 12 }}
+                                                                    />
                                                                     <Radar name="指标" dataKey="A" stroke="#0EA5E9" strokeWidth={2} fill="#0EA5E9" fillOpacity={0.2} />
                                                                 </RadarChart>
                                                             </ResponsiveContainer>

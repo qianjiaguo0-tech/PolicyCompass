@@ -1,29 +1,47 @@
-from fastapi import APIRouter
-from typing import Dict, Any
+from typing import Any, Dict
+
+from fastapi import APIRouter, Depends
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.database import get_db
+from app.models.homepage_stat import HomePageStat
 
 router = APIRouter()
 
+
 @router.get("/")
-async def get_realtime_stats() -> Dict[str, Any]:
+async def get_realtime_stats(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
     """
     获取平台实时汇总统计数据
     用于落地页实时数据大屏展示
     """
-    # 模拟从数据库聚合查询的真实态势数据
+    latest = (
+        await db.execute(
+            select(HomePageStat).order_by(HomePageStat.updated_at.desc(), HomePageStat.created_at.desc()).limit(1)
+        )
+    ).scalar_one_or_none()
+
+    if latest is None:
+        data = {
+            "total_policies": 0,
+            "matched_enterprises": 0,
+            "generated_materials": 0,
+            "ai_processing_time_saved_hours": 0,
+            "success_rate": "0%",
+            "top_categories": [],
+        }
+    else:
+        data = {
+            "total_policies": int(latest.total_policies or 0),
+            "matched_enterprises": int(latest.matched_enterprises or 0),
+            "generated_materials": int(latest.generated_materials or 0),
+            "ai_processing_time_saved_hours": int(latest.ai_processing_time_saved_hours or 0),
+            "success_rate": latest.success_rate or "0%",
+            "top_categories": latest.top_categories or [],
+        }
+
     return {
         "status": "success",
-        "data": {
-            "total_policies": 10564,
-            "matched_enterprises": 1342,
-            "generated_materials": 45890,
-            "ai_processing_time_saved_hours": 12850,
-            "success_rate": "98.5%",
-            "top_categories": [
-                {"name": "高新认定", "value": 35},
-                {"name": "专精特新", "value": 25},
-                {"name": "算力补贴", "value": 20},
-                {"name": "人才引进", "value": 15},
-                {"name": "其他", "value": 5}
-            ]
-        }
+        "data": data,
     }

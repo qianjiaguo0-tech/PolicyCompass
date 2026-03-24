@@ -17,6 +17,7 @@ import {
     PolarAngleAxis,
     PolarRadiusAxis,
     ResponsiveContainer,
+    Tooltip as RechartsTooltip,
 } from 'recharts';
 import { useAuth } from '../../contexts/AuthContext';
 import { DashboardService } from '../../services/dashboardService';
@@ -75,7 +76,9 @@ export default function DashboardPage() {
     const [profile, setProfile] = useState<ProfileData | null>(null);
     const [materials, setMaterials] = useState<MaterialItem[]>([]);
     const [isLoading, setIsLoading] = useState(true);
+    const [loadError, setLoadError] = useState<string | null>(null);
     const [isProfileCollapsed, setIsProfileCollapsed] = useState(false);
+    const [reloadSeq, setReloadSeq] = useState(0);
 
     useEffect(() => {
         setWidgetOrder(() => {
@@ -104,25 +107,49 @@ export default function DashboardPage() {
     useEffect(() => {
         const fetchData = async () => {
             setIsLoading(true);
+            setLoadError(null);
             try {
-                const [statsData, taskData, profileData, materialsData] = await Promise.all([
+                const [statsResult, tasksResult, profileResult, materialsResult] = await Promise.allSettled([
                     DashboardService.getEnterpriseStats(),
                     DashboardService.getEnterpriseTasks(),
                     ProfileService.getProfile(profileRole),
                     ApplicationService.getMaterials(),
                 ]);
-                setStats(statsData);
-                setTasks(taskData);
-                setProfile(profileData);
-                setMaterials(materialsData);
+
+                if (statsResult.status === 'rejected') {
+                    throw new Error('企业概览加载失败，请稍后重试。');
+                }
+                if (profileResult.status === 'rejected') {
+                    throw new Error('画像数据加载失败，请先完善画像后重试。');
+                }
+
+                setStats(statsResult.value);
+                setProfile(profileResult.value);
+
+                if (tasksResult.status === 'fulfilled') {
+                    setTasks(tasksResult.value);
+                } else {
+                    console.error('Failed to fetch dashboard tasks', tasksResult.reason);
+                    setTasks([]);
+                }
+
+                if (materialsResult.status === 'fulfilled') {
+                    setMaterials(materialsResult.value);
+                } else {
+                    console.error('Failed to fetch materials', materialsResult.reason);
+                    setMaterials([]);
+                }
             } catch (err) {
                 console.error('Failed to fetch dashboard data', err);
+                setStats(null);
+                setProfile(null);
+                setLoadError(err instanceof Error ? err.message : '工作台加载失败，请稍后重试。');
             } finally {
                 setIsLoading(false);
             }
         };
         fetchData();
-    }, [profileRole]);
+    }, [profileRole, reloadSeq]);
 
     const onDropWidget = (targetId: WidgetId) => {
         if (!draggingWidget || draggingWidget === targetId) {
@@ -185,6 +212,22 @@ export default function DashboardPage() {
     );
 
     if (isLoading || !stats || !profile) {
+        if (!isLoading && loadError) {
+            return (
+                <div className="max-w-7xl mx-auto">
+                    <div className="glass-card-adaptive p-6 rounded-2xl border border-adaptive-border space-y-4">
+                        <h2 className="text-lg font-semibold text-adaptive-text">工作台加载失败</h2>
+                        <p className="text-sm text-adaptive-text-muted">{loadError}</p>
+                        <button
+                            onClick={() => setReloadSeq((v) => v + 1)}
+                            className="text-xs px-3 py-2 rounded-lg border border-adaptive-border text-adaptive-text-muted hover:text-adaptive-text"
+                        >
+                            重试
+                        </button>
+                    </div>
+                </div>
+            );
+        }
         return (
             <div className="space-y-4 max-w-7xl mx-auto animate-pulse">
                 {[1, 2, 3, 4].map((i) => <div key={i} className="h-40 bg-slate-100 rounded-2xl border border-slate-200" />)}
@@ -319,6 +362,11 @@ export default function DashboardPage() {
                                         tick={{ fill: '#1e3a5f', fontSize: 13, fontWeight: 700 }}
                                     />
                                     <PolarRadiusAxis angle={30} domain={[0, 100]} tick={false} axisLine={false} />
+                                    <RechartsTooltip
+                                        formatter={(value: number | string | undefined) => [`${Math.round(Number(value ?? 0))} 分`, '当前得分']}
+                                        labelFormatter={(label) => `${label}`}
+                                        contentStyle={{ borderRadius: 10, border: '1px solid #e2e8f0', fontSize: 12 }}
+                                    />
                                     <Radar name="指标" dataKey="A" stroke="#3182ce" strokeWidth={2.5} fill="#3182ce" fillOpacity={0.15} />
                                 </RadarChart>
                             </ResponsiveContainer>

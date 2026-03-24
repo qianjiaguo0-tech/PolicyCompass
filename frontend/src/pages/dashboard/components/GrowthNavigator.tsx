@@ -19,10 +19,13 @@ export default function GrowthNavigator() {
     const [connections, setConnections] = useState<GrowthConnection[]>([]);
     const [summary, setSummary] = useState<GrowthSummary | null>(null);
     const [isLoading, setIsLoading] = useState(true);
+    const [loadError, setLoadError] = useState<string | null>(null);
+    const [reloadSeq, setReloadSeq] = useState(0);
 
     useEffect(() => {
         const fetchData = async () => {
             setIsLoading(true);
+            setLoadError(null);
             try {
                 const data = await GrowthService.getGrowthNavigatorData();
                 setStages(data.stages);
@@ -31,12 +34,13 @@ export default function GrowthNavigator() {
                 setSummary(data.summary);
             } catch (error) {
                 console.error('Failed to fetch growth navigator data', error);
+                setLoadError('成长导航加载失败，请稍后重试。');
             } finally {
                 setIsLoading(false);
             }
         };
         fetchData();
-    }, []);
+    }, [reloadSeq]);
 
     const getStatusColor = (status: string) => {
         switch (status) {
@@ -91,6 +95,16 @@ export default function GrowthNavigator() {
                         <div className="h-48 bg-slate-100 rounded-xl"></div>
                         <div className="lg:col-span-2 h-48 bg-slate-100 rounded-xl"></div>
                     </div>
+                </div>
+            ) : loadError ? (
+                <div className="bg-adaptive-panel rounded-xl border border-adaptive-border p-6">
+                    <p className="text-sm text-adaptive-text-muted">{loadError}</p>
+                    <button
+                        onClick={() => setReloadSeq((v) => v + 1)}
+                        className="mt-3 text-xs px-3 py-2 rounded-lg border border-adaptive-border text-adaptive-text-muted hover:text-adaptive-text"
+                    >
+                        重试
+                    </button>
                 </div>
             ) : (
                 <div className="flex flex-col gap-6 h-auto animate-fade-in">

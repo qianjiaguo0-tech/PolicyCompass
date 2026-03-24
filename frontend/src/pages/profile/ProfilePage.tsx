@@ -14,7 +14,8 @@ import {
     PolarGrid,
     PolarAngleAxis,
     PolarRadiusAxis,
-    ResponsiveContainer
+    ResponsiveContainer,
+    Tooltip as RechartsTooltip,
 } from 'recharts';
 
 import EnterpriseProfileForm from './components/EnterpriseProfileForm';
@@ -349,6 +350,11 @@ export default function ProfilePage() {
                                 <PolarGrid stroke="#e2e8f0" />
                                 <PolarAngleAxis dataKey="subject" tick={{ fill: '#475569', fontSize: 11, fontWeight: 600 }} />
                                 <PolarRadiusAxis angle={30} domain={[0, 100]} tick={false} axisLine={false} />
+                                <RechartsTooltip
+                                    formatter={(value: number | string | undefined) => [`${Math.round(Number(value ?? 0))} 分`, '当前得分']}
+                                    labelFormatter={(label) => `${label}`}
+                                    contentStyle={{ borderRadius: 10, border: '1px solid #e2e8f0', fontSize: 12 }}
+                                />
                                 <Radar
                                     name="指标"
                                     dataKey="A"

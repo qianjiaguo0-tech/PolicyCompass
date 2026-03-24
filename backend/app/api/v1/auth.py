@@ -17,12 +17,31 @@ from app.schemas.user import UserResponse
 router = APIRouter()
 
 
+async def _ensure_profile_exists(user: User, db: AsyncSession) -> None:
+    if user.role == "talent":
+        model = Talent
+    elif user.role in ("tech_enterprise", "transform_enterprise"):
+        model = Enterprise
+    elif user.role == "park":
+        model = Park
+    else:
+        return
+
+    existing = (await db.execute(select(model).where(model.user_id == user.id))).scalar_one_or_none()
+    if existing:
+        return
+
+    db.add(model(id=uuid4().hex, user_id=user.id, name=""))
+    await db.commit()
+
+
 @router.post("/login", response_model=ResponseModel[TokenResponse])
 async def login(req: LoginRequest, db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(User).where(User.phone == req.phone))
     user = result.scalar_one_or_none()
     if not user or not verify_password(req.password, user.password_hash):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="手机号或密码错误")
+    await _ensure_profile_exists(user, db)
     token = create_access_token({"sub": user.id, "role": user.role})
     from app.schemas.auth import UserInfo
     return ResponseModel(data=TokenResponse(access_token=token, user=UserInfo.model_validate(user)))

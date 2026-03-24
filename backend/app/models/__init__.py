@@ -11,6 +11,7 @@ from app.models.favorite import Favorite
 from app.models.chat import ChatSession, ChatMessage
 from app.models.growth import GrowthStage, GrowthNode, GrowthConnection, GrowthSummary
 from app.models.park_policy_push import ParkPolicyPush, ParkPolicyPushLog
+from app.models.homepage_stat import HomePageStat
 
 __all__ = [
     "User",
@@ -31,4 +32,5 @@ __all__ = [
     "GrowthSummary",
     "ParkPolicyPush",
     "ParkPolicyPushLog",
+    "HomePageStat",
 ]

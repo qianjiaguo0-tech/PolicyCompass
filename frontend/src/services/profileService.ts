@@ -9,6 +9,13 @@ interface ApiResponse<T> {
     message: string;
 }
 
+interface DashboardOverviewApi {
+    estimatedAmount: number;
+    highlyMatchedCount: number;
+    processingCount: number;
+    fatalBlockerCount: number;
+}
+
 interface EnterpriseApi {
     id: string;
     name: string;
@@ -90,6 +97,45 @@ const scoreBuckets = (completion: number): RadarDataPoint[] => [
     { subject: '生态协同', A: Math.min(100, Math.max(10, completion - 4)), fullMark: 100 },
 ];
 
+const clampScore = (value: number): number => Math.min(100, Math.max(0, Math.round(value)));
+
+const percentFilledByKeys = (obj: Record<string, unknown> | null | undefined, expectedKeys: string[]): number => {
+    if (!obj || expectedKeys.length === 0) return 0;
+    let filled = 0;
+    for (const key of expectedKeys) {
+        if (_valueFilled(obj[key])) filled += 1;
+    }
+    return (filled / expectedKeys.length) * 100;
+};
+
+const _valueFilled = (v: unknown): boolean => {
+    if (v === null || v === undefined) return false;
+    if (typeof v === 'string') return v.trim().length > 0;
+    if (Array.isArray(v)) return v.length > 0;
+    if (typeof v === 'object') return Object.keys(v as Record<string, unknown>).length > 0;
+    return true;
+};
+
+const calcExecutionActivity = (processingCount: number): number => {
+    // processingCount >= 3 approaches full activity.
+    return clampScore((Math.min(processingCount, 3) / 3) * 100);
+};
+
+const calcFundingCapacity = (estimatedAmount: number, highlyMatchedCount: number): number => {
+    // 50万为资金承接能力基准，叠加高匹配政策数加分。
+    const amountPart = Math.min(Math.max(estimatedAmount, 0) / 50, 1) * 70;
+    const matchPart = Math.min(Math.max(highlyMatchedCount, 0) / 5, 1) * 30;
+    return clampScore(amountPart + matchPart);
+};
+
+const fetchDashboardOverview = async (): Promise<DashboardOverviewApi> => {
+    const response = await apiClient.get<ApiResponse<DashboardOverviewApi>>('/api/v1/dashboard/enterprise/overview');
+    if (!response.data || !response.data.data || typeof response.data.data !== 'object') {
+        throw new Error('Invalid dashboard overview payload');
+    }
+    return response.data.data;
+};
+
 const buildTips = (missingCount: number): ProfileTip[] => {
     if (missingCount <= 0) {
         return [{ id: 'ok-1', content: '画像信息较完整，可继续提升加分项。', actionLabel: '继续优化', type: 'success' }];
@@ -142,32 +188,106 @@ const mapToProfileData = (
 
 const fetchEnterprise = async (): Promise<EnterpriseApi> => {
     const response = await apiClient.get<ApiResponse<EnterpriseApi>>('/api/v1/enterprises/mine');
+    if (!response.data || !response.data.data || typeof response.data.data !== 'object') {
+        throw new Error('Invalid enterprise profile payload');
+    }
     return response.data.data;
 };
 
 const fetchTalent = async (): Promise<TalentApi> => {
     const response = await apiClient.get<ApiResponse<TalentApi>>('/api/v1/talents/mine');
+    if (!response.data || !response.data.data || typeof response.data.data !== 'object') {
+        throw new Error('Invalid talent profile payload');
+    }
     return response.data.data;
 };
 
 const fetchPark = async (): Promise<ParkApi> => {
     const response = await apiClient.get<ApiResponse<ParkApi>>('/api/v1/parks/mine');
+    if (!response.data || !response.data.data || typeof response.data.data !== 'object') {
+        throw new Error('Invalid park profile payload');
+    }
     return response.data.data;
 };
 
 export const ProfileService = {
     getProfile: async (role: ProfileRole): Promise<ProfileData> => {
         if (role === 'enterprise') {
-            const e = await fetchEnterprise();
-            return mapToProfileData(role, e.completeness_score, [
-                e.basic_info,
-                e.operation_data,
-                e.certifications,
-                e.intellectual_property,
-                e.ai_compliance,
-                e.general_compliance,
-                e.opc_info,
+            const [e, overview] = await Promise.all([fetchEnterprise(), fetchDashboardOverview()]);
+
+            const basicScore = percentFilledByKeys(e.basic_info, [
+                '企业名称',
+                '统一社会信用代码',
+                '成立日期',
+                '所属行业',
+                '企业规模',
             ]);
+            const operationCompleteness = percentFilledByKeys(e.operation_data, [
+                '年营收(万元)',
+                '员工规模',
+                '研发费用(万元)',
+                '研发人员占比(%)',
+                '净利润(万元)',
+            ]);
+            const executionActivity = calcExecutionActivity(overview.processingCount || 0);
+            const fundingCapacity = calcFundingCapacity(overview.estimatedAmount || 0, overview.highlyMatchedCount || 0);
+            const operationScore = clampScore(
+                operationCompleteness * 0.5 + executionActivity * 0.2 + fundingCapacity * 0.3,
+            );
+
+            const certScore = clampScore(
+                percentFilledByKeys(e.certifications, ['高新技术企业', '科技型中小企业', '专精特新'])
+                * 0.6
+                + percentFilledByKeys(e.intellectual_property, ['发明专利数', '软件著作权数']) * 0.4,
+            );
+            const innovationScore = clampScore(
+                percentFilledByKeys(e.intellectual_property, ['发明专利数', '实用新型专利数', '软件著作权数']) * 0.55
+                + Math.min((overview.highlyMatchedCount || 0) / 5, 1) * 45,
+            );
+            const complianceBase = percentFilledByKeys(e.ai_compliance, [
+                '算法备案',
+                '生成式AI服务登记',
+                '数据安全等级',
+            ]) * 0.55 + percentFilledByKeys(e.general_compliance, [
+                '数据资产入表',
+                'CMMM评估等级',
+                '信用评级',
+            ]) * 0.45;
+            const complianceScore = clampScore(complianceBase - Math.min((overview.fatalBlockerCount || 0) * 15, 45));
+
+            const ecosystemScore = clampScore(
+                percentFilledByKeys(e.opc_info, ['是否OPC企业', 'OPC创业阶段', 'AI技术方向']) * 0.6
+                + executionActivity * 0.4,
+            );
+
+            const radarData: RadarDataPoint[] = [
+                { subject: '基础信息', A: clampScore(basicScore), fullMark: 100 },
+                { subject: '经营能力', A: operationScore, fullMark: 100 },
+                { subject: '资质体系', A: certScore, fullMark: 100 },
+                { subject: '创新能力', A: innovationScore, fullMark: 100 },
+                { subject: '合规状态', A: complianceScore, fullMark: 100 },
+                { subject: '生态协同', A: ecosystemScore, fullMark: 100 },
+            ];
+
+            const completionRate = Math.round(
+                (radarData.reduce((acc, item) => acc + item.A, 0) / radarData.length),
+            );
+
+            const missingCount = Math.max(0, 100 - completionRate > 0 ? Math.round((100 - completionRate) / 10) : 0);
+            return {
+                role,
+                completionRate,
+                radarData,
+                alert: {
+                    title: `企业画像${missingCount > 0 ? '待补全提示' : '健康度良好'}`,
+                    description:
+                        missingCount > 0
+                            ? `当前仍有 ${missingCount} 项关键信息建议补充，完善后可提升匹配与推荐质量。`
+                            : '画像关键字段已较完整，可继续迭代高价值标签。',
+                    missingCount,
+                    tips: buildTips(missingCount),
+                },
+            };
         }
         if (role === 'talent') {
             const t = await fetchTalent();
@@ -276,4 +396,3 @@ export const ProfileService = {
         });
     },
 };
-
