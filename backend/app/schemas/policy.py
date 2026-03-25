@@ -61,6 +61,7 @@ class PolicyListItem(BaseModel):
     publish_date: date | None = None
     apply_end_date: date | None = None
     support_details: dict | None = None
+    semantic_score: float | None = None
 
     model_config = {"from_attributes": True}
 

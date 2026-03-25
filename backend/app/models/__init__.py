@@ -12,6 +12,7 @@ from app.models.chat import ChatSession, ChatMessage
 from app.models.growth import GrowthStage, GrowthNode, GrowthConnection, GrowthSummary
 from app.models.park_policy_push import ParkPolicyPush, ParkPolicyPushLog
 from app.models.homepage_stat import HomePageStat
+from app.models.policy_embedding import PolicyEmbedding
 
 __all__ = [
     "User",
@@ -33,4 +34,5 @@ __all__ = [
     "ParkPolicyPush",
     "ParkPolicyPushLog",
     "HomePageStat",
+    "PolicyEmbedding",
 ]

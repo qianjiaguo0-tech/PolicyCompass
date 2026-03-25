@@ -39,6 +39,22 @@ interface PolicyListItemApi {
     support_details: Record<string, unknown> | null;
     publish_date: string | null;
     apply_end_date: string | null;
+    semantic_score?: number | null;
+}
+
+interface SemanticSearchParams {
+    query: string;
+    level?: string;
+    policy_type?: string;
+    support_domain?: string;
+    applicable_target?: string;
+    department_category?: string;
+    source_type?: string;
+    status?: string;
+    is_opc_policy?: boolean;
+    region?: string;
+    page?: number;
+    page_size?: number;
 }
 
 interface PolicyDetailApi extends PolicyListItemApi {
@@ -157,6 +173,7 @@ const mapPolicyList = (row: PolicyListItemApi): MatchPolicy => {
         matchReason: String((supportDetails.match_reason as string) || ''),
         blockers,
         isOpcExclusive: row.is_opc_policy,
+        semanticScore: typeof row.semantic_score === 'number' ? row.semantic_score : undefined,
     };
 };
 
@@ -198,6 +215,26 @@ export const PolicyService = {
     getPolicyDetail: async (id: string): Promise<PolicyDetail> => {
         const response = await apiClient.get<ApiResponse<PolicyDetailApi>>(`/api/v1/policies/${id}`);
         return mapPolicyDetail(response.data.data);
+    },
+
+    semanticSearchPolicies: async (params: SemanticSearchParams): Promise<MatchPolicy[]> => {
+        const response = await apiClient.get<ApiResponse<PaginatedData<PolicyListItemApi>>>('/api/v1/policies/semantic-search', {
+            params: {
+                query: params.query,
+                level: params.level,
+                policy_type: params.policy_type,
+                support_domain: params.support_domain,
+                applicable_target: params.applicable_target,
+                department_category: params.department_category,
+                source_type: params.source_type,
+                status: params.status,
+                is_opc_policy: params.is_opc_policy,
+                region: params.region,
+                page: params.page ?? 1,
+                page_size: params.page_size ?? 100,
+            },
+        });
+        return (response.data.data?.items || []).map(mapPolicyList);
     },
 
     toggleFavorite: async (policyId: string, isFavorited: boolean): Promise<boolean> => {

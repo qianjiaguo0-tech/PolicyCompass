@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     QWEN_API_KEY: str = ""
     QWEN_BASE_URL: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
     QWEN_MODEL: str = "qwen-plus"
+    QWEN_EMBEDDING_MODEL: str = "text-embedding-v3"
 
     UPLOAD_DIR: str = "./uploads"
 

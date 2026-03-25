@@ -10,6 +10,7 @@ import ApplicationsPage from './pages/applications/ApplicationsPage';
 import MaterialDetailPage from './pages/applications/MaterialDetailPage';
 import MessagesPage from './pages/messages/MessagesPage';
 import CollaborationPage from './pages/collaboration/CollaborationPage';
+import CollaborationDetailPage from './pages/collaboration/CollaborationDetailPage';
 import PolicyDetailPage from './pages/policy/PolicyDetailPage';
 import PolicyBlockerPage from './pages/policy/PolicyBlockerPage';
 import ParkLayout from './layouts/ParkLayout';
@@ -39,6 +40,7 @@ function App() {
             <Route path="/applications/:id/materials" element={<MaterialDetailPage />} />
             <Route path="/messages" element={<MessagesPage />} />
             <Route path="/collaboration" element={<CollaborationPage />} />
+            <Route path="/collaboration/:id" element={<CollaborationDetailPage />} />
             {/* Redirect /park to enterprise dashboard if not park */}
             <Route path="/park/*" element={<Navigate to="/dashboard" replace />} />
           </Route>

@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
     Network,
     TrendingUp,
@@ -19,6 +20,7 @@ const statusColorMap: Record<CollabStatus, { color: string; bg: string }> = {
 };
 
 export default function CollaborationPage() {
+    const navigate = useNavigate();
     const [activeTab, setActiveTab] = useState<CollaborationTab>('opportunities');
     const [opportunitiesData, setOpportunitiesData] = useState<CollabOpportunity[]>([]);
     const [isLoading, setIsLoading] = useState(true);
@@ -188,7 +190,10 @@ export default function CollaborationPage() {
 
                                 {/* Divider & Actions */}
                                 <div className="pt-4 mt-2 border-t border-slate-100 flex items-center justify-end gap-3">
-                                    <button className="px-4 py-2 text-sm font-bold text-slate-600 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors">
+                                    <button
+                                        onClick={() => navigate(`/collaboration/${item.id}`)}
+                                        className="px-4 py-2 text-sm font-bold text-slate-600 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors"
+                                    >
                                         查看详情
                                     </button>
 

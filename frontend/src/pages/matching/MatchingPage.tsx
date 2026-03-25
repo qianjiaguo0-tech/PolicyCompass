@@ -36,6 +36,11 @@ export default function MatchingPage() {
     const [searchMode, setSearchMode] = useState<'keyword' | 'semantic'>('keyword');
     const [searchText, setSearchText] = useState('');
     const [policiesData, setPoliciesData] = useState<MatchPolicy[]>([]);
+    const [isSemanticLoading, setIsSemanticLoading] = useState(false);
+    const [semanticError, setSemanticError] = useState<string | null>(null);
+    const [semanticRequestStatus, setSemanticRequestStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
+    const [semanticApiCount, setSemanticApiCount] = useState<number>(0);
+    const [semanticErrorDetail, setSemanticErrorDetail] = useState<string | null>(null);
     const [filters, setFilters] = useState<{
         policyLevel: FilterValue;
         supportType: FilterValue;
@@ -59,16 +64,71 @@ export default function MatchingPage() {
     });
 
     useEffect(() => {
-        const fetchPolicies = async () => {
+        let cancelled = false;
+        const load = async () => {
             try {
-                const data = await PolicyService.getMatchedPolicies();
-                setPoliciesData(data);
+                if (searchMode === 'semantic' && searchText.trim()) {
+                    setIsSemanticLoading(true);
+                    setSemanticError(null);
+                    setSemanticRequestStatus('loading');
+                    setSemanticErrorDetail(null);
+                    const mapPolicyStatus = (v: string): string | undefined => {
+                        if (v === '申报中') return 'active';
+                        if (v === '已截止') return 'closed';
+                        if (v === '已失效') return 'expired';
+                        return undefined;
+                    };
+                    const mapPolicySource = (v: string): string | undefined => {
+                        if (v === '政府发布') return 'government';
+                        if (v === '园区发布') return 'park';
+                        return undefined;
+                    };
+                    const data = await PolicyService.semanticSearchPolicies({
+                        query: searchText.trim(),
+                        level: filters.policyLevel === '全部' ? undefined : filters.policyLevel,
+                        policy_type: filters.supportType === '全部' ? undefined : filters.supportType,
+                        support_domain: filters.supportDomain === '全部' ? undefined : filters.supportDomain,
+                        applicable_target: filters.applicableTarget === '全部' ? undefined : filters.applicableTarget,
+                        department_category: filters.departmentCategory === '全部' ? undefined : filters.departmentCategory,
+                        source_type: mapPolicySource(filters.policySource),
+                        status: mapPolicyStatus(filters.policyStatus),
+                        is_opc_policy: filters.opcRelated === '仅OPC政策' ? true : undefined,
+                        region: filters.region === '全部' ? undefined : filters.region,
+                        page: 1,
+                        page_size: 100,
+                    });
+                    if (!cancelled) {
+                        setPoliciesData(data);
+                        setSemanticApiCount(data.length);
+                        setSemanticRequestStatus('success');
+                    }
+                } else {
+                    setSemanticError(null);
+                    setSemanticRequestStatus('idle');
+                    setSemanticApiCount(0);
+                    setSemanticErrorDetail(null);
+                    const data = await PolicyService.getMatchedPolicies();
+                    if (!cancelled) setPoliciesData(data);
+                }
             } catch (error) {
                 console.error('Failed to fetch policies:', error);
+                if (!cancelled && searchMode === 'semantic') {
+                    setSemanticError('语义搜索暂时不可用，请稍后重试或切换关键词搜索。');
+                    setSemanticRequestStatus('error');
+                    const e = error as { response?: { status?: number; data?: { detail?: string } }; message?: string };
+                    const status = e?.response?.status;
+                    const detail = e?.response?.data?.detail || e?.message || 'unknown error';
+                    setSemanticErrorDetail(status ? `HTTP ${status}: ${detail}` : detail);
+                }
+            } finally {
+                if (!cancelled) setIsSemanticLoading(false);
             }
         };
-        fetchPolicies();
-    }, []);
+        void load();
+        return () => {
+            cancelled = true;
+        };
+    }, [searchMode, searchText, filters]);
 
     const handleToggleFavorite = async (policyId: string) => {
         const before = policiesData;
@@ -83,28 +143,32 @@ export default function MatchingPage() {
     };
 
     const filteredPolicies = useMemo(() => {
-        return policiesData.filter((p) => {
+        const base = policiesData.filter((p) => {
             if (searchText.trim()) {
                 const q = searchText.trim().toLowerCase();
                 const keywordHaystack = `${p.title} ${p.agency} ${p.matchReason || ''}`.toLowerCase();
-                const semanticHaystack = `${p.title} ${p.matchReason || ''} ${p.tags.join(' ')} ${p.supportType || ''} ${p.supportDomain || ''}`.toLowerCase();
                 if (searchMode === 'keyword' && !keywordHaystack.includes(q)) return false;
-                if (searchMode === 'semantic' && !semanticHaystack.includes(q)) return false;
             }
             if (activeTab === '100' && p.matchScore !== 100) return false;
             if (activeTab === 'opc' && !p.isOpcExclusive) return false;
 
-            if (filters.policyLevel !== '全部' && p.policyLevel !== filters.policyLevel) return false;
-            if (filters.supportType !== '全部' && p.supportType !== filters.supportType) return false;
-            if (filters.supportDomain !== '全部' && p.supportDomain !== filters.supportDomain) return false;
-            if (filters.applicableTarget !== '全部' && p.applicableTarget !== filters.applicableTarget) return false;
-            if (filters.departmentCategory !== '全部' && p.departmentCategory !== filters.departmentCategory) return false;
-            if (filters.policyStatus !== '全部' && p.policyStatus !== filters.policyStatus) return false;
-            if (filters.policySource !== '全部' && p.policySource !== filters.policySource) return false;
-            if (filters.region !== '全部' && p.region !== filters.region) return false;
-            if (filters.opcRelated === '仅OPC政策' && !p.isOpcPolicy) return false;
+            if (searchMode !== 'semantic') {
+                if (filters.policyLevel !== '全部' && p.policyLevel !== filters.policyLevel) return false;
+                if (filters.supportType !== '全部' && p.supportType !== filters.supportType) return false;
+                if (filters.supportDomain !== '全部' && p.supportDomain !== filters.supportDomain) return false;
+                if (filters.applicableTarget !== '全部' && p.applicableTarget !== filters.applicableTarget) return false;
+                if (filters.departmentCategory !== '全部' && p.departmentCategory !== filters.departmentCategory) return false;
+                if (filters.policyStatus !== '全部' && p.policyStatus !== filters.policyStatus) return false;
+                if (filters.policySource !== '全部' && p.policySource !== filters.policySource) return false;
+                if (filters.region !== '全部' && p.region !== filters.region) return false;
+                if (filters.opcRelated === '仅OPC政策' && !p.isOpcPolicy) return false;
+            }
             return true;
         });
+        if (searchMode === 'semantic') {
+            return base.slice(0, 2);
+        }
+        return base;
     }, [policiesData, searchText, searchMode, activeTab, filters]);
 
     const getScoreColor = (score: number) => {
@@ -135,6 +199,12 @@ export default function MatchingPage() {
                     <span className="text-xs text-slate-500 font-medium uppercase tracking-wide">当前结果</span>
                     <span className="text-3xl font-black text-slate-800 ml-2">{filteredPolicies.length}</span>
                     <span className="text-sm text-slate-500">项</span>
+                    {searchMode === 'semantic' && isSemanticLoading && (
+                        <span className="text-xs text-blue-600 ml-2">语义检索中...</span>
+                    )}
+                    {searchMode === 'semantic' && semanticError && (
+                        <span className="text-xs text-red-600 ml-2">{semanticError}</span>
+                    )}
                 </div>
                 <div className="w-px h-10 bg-slate-200"></div>
                 <div className="flex items-baseline gap-2">
@@ -169,6 +239,12 @@ export default function MatchingPage() {
                     </button>
                 </div>
             </div>
+            {searchMode === 'semantic' && searchText.trim() && (
+                <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-600">
+                    语义调试：请求状态 {semanticRequestStatus}；API返回 {semanticApiCount} 条；页面展示 {filteredPolicies.length} 条
+                    {semanticErrorDetail ? `；错误：${semanticErrorDetail}` : ''}
+                </div>
+            )}
 
             <div className="flex items-center gap-3">
                 <button
@@ -237,6 +313,11 @@ export default function MatchingPage() {
                                         <div className="text-3xl font-black tracking-tight" style={{ color: getScoreColor(policy.matchScore) }}>
                                             {policy.matchScore}<span className="text-lg">%</span>
                                         </div>
+                                        {searchMode === 'semantic' && typeof policy.semanticScore === 'number' && (
+                                            <div className="text-[11px] text-blue-600 font-semibold mt-1">
+                                                语义得分 {policy.semanticScore.toFixed(4)}
+                                            </div>
+                                        )}
                                     </div>
                                 </div>
 

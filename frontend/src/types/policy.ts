@@ -92,4 +92,5 @@ export interface MatchPolicy {
     matchReason?: string;
     blockers?: Blocker[];
     isOpcExclusive?: boolean;
+    semanticScore?: number;
 }
