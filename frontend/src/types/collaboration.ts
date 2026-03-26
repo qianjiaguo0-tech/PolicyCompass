@@ -15,4 +15,26 @@ export interface CollabOpportunity {
     expectedReturn: string;
     status: CollabStatus;
     statusLabel: string;
+    updatedAt?: string;
+}
+
+export interface CollaborationMilestone {
+    step: string;
+    owner?: string | null;
+    eta?: string | null;
+    status?: string | null;
+}
+
+export interface CollabOpportunityDetail extends CollabOpportunity {
+    collaborationMode?: string | null;
+    collaborationModeLabel?: string | null;
+    leadParty?: string | null;
+    myRole?: string | null;
+    partnerRole?: string | null;
+    consortiumMembers: string[];
+    implicitTags: string[];
+    milestones: CollaborationMilestone[];
+    riskSuggestions: string[];
+    recommendedActions: string[];
+    updatedAt: string;
 }

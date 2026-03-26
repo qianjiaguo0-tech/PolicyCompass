@@ -23,13 +23,22 @@ export default function CollaborationPage() {
     const navigate = useNavigate();
     const [activeTab, setActiveTab] = useState<CollaborationTab>('opportunities');
     const [opportunitiesData, setOpportunitiesData] = useState<CollabOpportunity[]>([]);
+    const [needsData, setNeedsData] = useState<CollabOpportunity[]>([]);
+    const [recordsData, setRecordsData] = useState<CollabOpportunity[]>([]);
     const [isLoading, setIsLoading] = useState(true);
+    const [connectingId, setConnectingId] = useState<string | null>(null);
 
     useEffect(() => {
         const fetchOpportunities = async () => {
             try {
-                const data = await CollaborationService.getOpportunities();
-                setOpportunitiesData(data);
+                const [opps, needs, records] = await Promise.all([
+                    CollaborationService.getOpportunities(),
+                    CollaborationService.getNeeds(),
+                    CollaborationService.getRecords(),
+                ]);
+                setOpportunitiesData(opps);
+                setNeedsData(needs);
+                setRecordsData(records);
             } catch (error) {
                 console.error("Failed to fetch collaboration opportunities", error);
             } finally {
@@ -39,6 +48,26 @@ export default function CollaborationPage() {
 
         fetchOpportunities();
     }, []);
+
+    const handleConnect = async (id: string) => {
+        setConnectingId(id);
+        try {
+            await CollaborationService.sendConnectRequest(id);
+            const moved = opportunitiesData.find((item) => item.id === id);
+            setOpportunitiesData((prev) =>
+                prev.map((item) => (item.id === id ? { ...item, status: 'connected', statusLabel: '已对接' } : item))
+            );
+            setNeedsData((prev) => prev.filter((item) => item.id !== id));
+            setRecordsData((prev) => {
+                if (!moved) return prev;
+                return [{ ...moved, status: 'connected', statusLabel: '已对接' }, ...prev];
+            });
+        } catch (error) {
+            console.error('Failed to send collaboration connect request', error);
+        } finally {
+            setConnectingId(null);
+        }
+    };
 
     if (isLoading) {
         return (
@@ -79,7 +108,7 @@ export default function CollaborationPage() {
                     协同申报机会
                     <span className={`text-[11px] px-1.5 py-0.5 rounded-full ${activeTab === 'opportunities' ? 'bg-blue-100 text-blue-600' : 'bg-slate-100 text-slate-500'
                         }`}>
-                        3
+                        {opportunitiesData.length}
                     </span>
                 </button>
                 <button
@@ -92,7 +121,7 @@ export default function CollaborationPage() {
                     供需对接
                     <span className={`text-[11px] px-1.5 py-0.5 rounded-full ${activeTab === 'needs' ? 'bg-blue-100 text-blue-600' : 'bg-slate-100 text-slate-500'
                         }`}>
-                        5
+                        {needsData.length}
                     </span>
                 </button>
                 <button
@@ -105,7 +134,7 @@ export default function CollaborationPage() {
                     我的对接记录
                     <span className={`text-[11px] px-1.5 py-0.5 rounded-full ${activeTab === 'records' ? 'bg-blue-100 text-blue-600' : 'bg-slate-100 text-slate-500'
                         }`}>
-                        1
+                        {recordsData.length}
                     </span>
                 </button>
             </div>
@@ -198,9 +227,13 @@ export default function CollaborationPage() {
                                     </button>
 
                                     {item.status === 'pending_response' && (
-                                        <button className="px-4 py-2 text-sm font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg shadow-sm shadow-blue-600/20 transition-all flex items-center gap-1.5">
+                                        <button
+                                            onClick={() => { void handleConnect(item.id); }}
+                                            disabled={connectingId === item.id}
+                                            className="px-4 py-2 text-sm font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg shadow-sm shadow-blue-600/20 transition-all flex items-center gap-1.5 disabled:opacity-70"
+                                        >
                                             <MessageSquare className="w-4 h-4" />
-                                            有意向，发起对接
+                                            {connectingId === item.id ? '提交中...' : '有意向，发起对接'}
                                         </button>
                                     )}
 
@@ -218,14 +251,60 @@ export default function CollaborationPage() {
             )}
 
             {activeTab === 'needs' && (
-                <div className="bg-white rounded-xl border border-slate-200 p-12 text-center text-slate-500">
-                    模块开发中...
+                <div className="space-y-3">
+                    {needsData.length === 0 && (
+                        <div className="bg-white rounded-xl border border-slate-200 p-12 text-center text-slate-500">
+                            暂无供需对接数据
+                        </div>
+                    )}
+                    {needsData.map((item) => (
+                        <div key={item.id} className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+                            <div className="flex items-center justify-between">
+                                <div>
+                                    <p className="text-xs text-slate-500 mb-1">{item.type}</p>
+                                    <h3 className="text-base font-bold text-slate-800">{item.policyTitle}</h3>
+                                    <p className="text-sm text-slate-600 mt-1">合作方：{item.partnerName}</p>
+                                </div>
+                                <button
+                                    onClick={() => navigate(`/collaboration/${item.id}`)}
+                                    className="px-3 py-2 text-sm font-semibold text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50"
+                                >
+                                    查看详情
+                                </button>
+                            </div>
+                            <p className="text-sm text-slate-600 mt-3">{item.description}</p>
+                        </div>
+                    ))}
                 </div>
             )}
 
             {activeTab === 'records' && (
-                <div className="bg-white rounded-xl border border-slate-200 p-12 text-center text-slate-500">
-                    模块开发中...
+                <div className="space-y-3">
+                    {recordsData.length === 0 && (
+                        <div className="bg-white rounded-xl border border-slate-200 p-12 text-center text-slate-500">
+                            暂无对接记录
+                        </div>
+                    )}
+                    {recordsData.map((item) => (
+                        <div key={item.id} className="bg-white rounded-xl border border-emerald-200 p-5 shadow-sm">
+                            <div className="flex items-center justify-between gap-3">
+                                <div>
+                                    <h3 className="text-base font-bold text-slate-800">{item.policyTitle}</h3>
+                                    <p className="text-sm text-slate-600 mt-1">合作方：{item.partnerName}</p>
+                                </div>
+                                <span className="text-xs px-2 py-1 rounded bg-emerald-50 text-emerald-700 font-semibold">{item.statusLabel}</span>
+                            </div>
+                            <div className="mt-3 text-sm text-slate-600 flex items-center justify-between">
+                                <span>预估收益：{item.expectedReturn}</span>
+                                <button
+                                    onClick={() => navigate(`/collaboration/${item.id}`)}
+                                    className="text-blue-600 hover:text-blue-700 font-semibold"
+                                >
+                                    查看详情
+                                </button>
+                            </div>
+                        </div>
+                    ))}
                 </div>
             )}
 

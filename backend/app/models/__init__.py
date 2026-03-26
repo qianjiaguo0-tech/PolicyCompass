@@ -13,6 +13,7 @@ from app.models.growth import GrowthStage, GrowthNode, GrowthConnection, GrowthS
 from app.models.park_policy_push import ParkPolicyPush, ParkPolicyPushLog
 from app.models.homepage_stat import HomePageStat
 from app.models.policy_embedding import PolicyEmbedding
+from app.models.collaboration_opportunity import CollaborationOpportunity
 
 __all__ = [
     "User",
@@ -35,4 +36,5 @@ __all__ = [
     "ParkPolicyPushLog",
     "HomePageStat",
     "PolicyEmbedding",
+    "CollaborationOpportunity",
 ]
