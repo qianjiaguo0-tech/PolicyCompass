@@ -111,4 +111,10 @@ export interface MaterialDetailData {
     finalScore?: number;
     redirectUrl?: string;
     redirectLabel?: string;          // "科学技术部政务服务平台" 等
+    reviewResult?: 'returned' | 'rejected' | 'passed';
+    failureAnalysis?: {
+        summary: string;
+        keyPoints: string[];
+        criticalFields: string[];
+    };
 }

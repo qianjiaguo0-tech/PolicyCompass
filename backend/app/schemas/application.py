@@ -20,9 +20,16 @@ class ApplicationResponse(BaseModel):
     pre_review_result: dict | None = None
     pre_review_type: str | None = None
     redirect_url: str | None = None
+    estimated_review_stage: str | None = None
+    estimated_result_date: datetime | None = None
     actual_result: str | None = None
+    reject_reason: str | None = None
+    result_screenshot_url: str | None = None
     grant_amount: float | None = None
     progress_logs: dict | None = None
+    policy_title: str | None = None
+    policy_agency: str | None = None
+    policy_amount: str | None = None
     created_at: datetime
     updated_at: datetime
 

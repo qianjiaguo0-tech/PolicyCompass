@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, type ReactNode } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
     ArrowLeft,
@@ -66,6 +66,21 @@ export default function MaterialDetailPage() {
     const readyCount = data.checklist.filter(i => i.status === 'ready').length;
     const warningCount = data.checklist.filter(i => i.status === 'warning').length;
     const missingCount = data.checklist.filter(i => i.status === 'missing').length;
+    const isReturnedCase = data.reviewResult === 'returned' && !!data.failureAnalysis;
+    const criticalFields = data.failureAnalysis?.criticalFields || [];
+
+    const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const renderHighlightedText = (text: string, keywords: string[]): ReactNode => {
+        if (!text || !keywords.length) return text;
+        const sorted = [...keywords].filter(Boolean).sort((a, b) => b.length - a.length);
+        if (!sorted.length) return text;
+        const pattern = new RegExp(`(${sorted.map(escapeRegExp).join('|')})`, 'g');
+        return text.split(pattern).map((part, idx) => (
+            sorted.includes(part)
+                ? <span key={`${part}-${idx}`} className="text-red-700 font-bold">{part}</span>
+                : <span key={`txt-${idx}`}>{part}</span>
+        ));
+    };
 
     return (
         <div className="w-full max-w-[1200px] mx-auto px-4 md:px-8 pb-16 animate-fade-in space-y-6">
@@ -124,6 +139,37 @@ export default function MaterialDetailPage() {
                     </span>
                 </div>
             </div>
+
+            {/* ===== 退回失败分析 ===== */}
+            {isReturnedCase && (
+                <div className="bg-red-50 border border-red-200 rounded-xl p-5">
+                    <h3 className="text-sm font-bold text-red-800 flex items-center gap-2 mb-2">
+                        <AlertCircle className="w-4 h-4" />
+                        退回失败原因分析
+                    </h3>
+                    <p className="text-sm text-red-700 leading-relaxed mb-3">
+                        {renderHighlightedText(data.failureAnalysis?.summary || '', criticalFields)}
+                    </p>
+                    <div className="space-y-2 mb-3">
+                        {data.failureAnalysis?.keyPoints.map((point, idx) => (
+                            <p key={idx} className="text-sm text-red-700 leading-relaxed">
+                                {idx + 1}. {renderHighlightedText(point, criticalFields)}
+                            </p>
+                        ))}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-semibold text-red-700">关键风险字段：</span>
+                        {data.failureAnalysis?.criticalFields.map((field, idx) => (
+                            <span
+                                key={idx}
+                                className="text-xs font-bold px-2 py-0.5 rounded bg-red-100 text-red-700 border border-red-200"
+                            >
+                                {field}
+                            </span>
+                        ))}
+                    </div>
+                </div>
+            )}
 
             {/* ===== 材料清单 ===== */}
             <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">

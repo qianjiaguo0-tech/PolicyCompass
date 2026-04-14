@@ -116,6 +116,7 @@ export default function ApplicationsPage() {
     // Modal state
     const [feedbackModalOpen, setFeedbackModalOpen] = useState(false);
     const [feedbackPolicyTitle, setFeedbackPolicyTitle] = useState('');
+    const [feedbackApplicationId, setFeedbackApplicationId] = useState<string | null>(null);
 
     // Expand states
     const [expandedMaterialId, setExpandedMaterialId] = useState<string | null>(null);
@@ -154,9 +155,17 @@ export default function ApplicationsPage() {
         { key: 'factory' as const, label: '材料工厂', count: packagesData.length },
     ];
 
-    const openFeedbackModal = (title: string) => {
+    const openFeedbackModal = (applicationId: string, title: string) => {
+        setFeedbackApplicationId(applicationId);
         setFeedbackPolicyTitle(title);
         setFeedbackModalOpen(true);
+    };
+
+    const handleSubmitFeedback = async (payload: { result: 'passed' | 'rejected' | 'returned'; rejectReason?: string; grantAmount?: string }) => {
+        if (!feedbackApplicationId) return;
+        await ApplicationService.submitFeedback(feedbackApplicationId, payload);
+        const apps = await ApplicationService.getApplications();
+        setApplicationsData(apps);
     };
 
     return (
@@ -365,7 +374,7 @@ export default function ApplicationsPage() {
 
                                                 {['redirected', 'estimated_reviewing'].includes(app.status) && (
                                                     <button
-                                                        onClick={() => openFeedbackModal(app.policyTitle)}
+                                                        onClick={() => openFeedbackModal(app.id, app.policyTitle)}
                                                         className="flex items-center gap-1.5 px-4 py-2 rounded-lg font-semibold text-xs bg-amber-50 border border-amber-200 text-amber-700 hover:bg-amber-100 transition-colors"
                                                     >
                                                         <MessageSquare className="w-3.5 h-3.5" />
@@ -754,7 +763,11 @@ export default function ApplicationsPage() {
             <FeedbackModal
                 isOpen={feedbackModalOpen}
                 policyTitle={feedbackPolicyTitle}
-                onClose={() => setFeedbackModalOpen(false)}
+                onClose={() => {
+                    setFeedbackModalOpen(false);
+                    setFeedbackApplicationId(null);
+                }}
+                onSubmit={handleSubmitFeedback}
             />
         </div>
     );

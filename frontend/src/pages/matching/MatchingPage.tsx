@@ -2,14 +2,10 @@ import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
     Target,
-    AlertCircle,
     Search,
-    Lock,
     Building2,
     Users,
-    MapPin,
     Tag,
-    Eye,
     Star,
 } from 'lucide-react';
 
@@ -17,6 +13,18 @@ import { PolicyService } from '../../services/policyService';
 import type { MatchPolicy } from '../../types/policy';
 
 type FilterValue = '全部' | string;
+type ScoreTheme = {
+    color: string;
+    barGradient: string;
+    glow: string;
+    edge: string;
+    pillBg: string;
+    pillBorder: string;
+    levelLabel: string;
+    ringBorder: string;
+    badgeBg: string;
+    badgeText: string;
+};
 
 const filterConfig = {
     policyLevel: ['全部', '国家', '省', '市', '区', '园区'],
@@ -36,11 +44,11 @@ export default function MatchingPage() {
     const [searchMode, setSearchMode] = useState<'keyword' | 'semantic'>('keyword');
     const [searchText, setSearchText] = useState('');
     const [policiesData, setPoliciesData] = useState<MatchPolicy[]>([]);
-    const [isSemanticLoading, setIsSemanticLoading] = useState(false);
-    const [semanticError, setSemanticError] = useState<string | null>(null);
     const [semanticRequestStatus, setSemanticRequestStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
     const [semanticApiCount, setSemanticApiCount] = useState<number>(0);
     const [semanticErrorDetail, setSemanticErrorDetail] = useState<string | null>(null);
+    const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
+    const [showSemanticDebug, setShowSemanticDebug] = useState(false);
     const [filters, setFilters] = useState<{
         policyLevel: FilterValue;
         supportType: FilterValue;
@@ -68,8 +76,6 @@ export default function MatchingPage() {
         const load = async () => {
             try {
                 if (searchMode === 'semantic' && searchText.trim()) {
-                    setIsSemanticLoading(true);
-                    setSemanticError(null);
                     setSemanticRequestStatus('loading');
                     setSemanticErrorDetail(null);
                     const mapPolicyStatus = (v: string): string | undefined => {
@@ -103,7 +109,6 @@ export default function MatchingPage() {
                         setSemanticRequestStatus('success');
                     }
                 } else {
-                    setSemanticError(null);
                     setSemanticRequestStatus('idle');
                     setSemanticApiCount(0);
                     setSemanticErrorDetail(null);
@@ -113,7 +118,6 @@ export default function MatchingPage() {
             } catch (error) {
                 console.error('Failed to fetch policies:', error);
                 if (!cancelled && searchMode === 'semantic') {
-                    setSemanticError('语义搜索暂时不可用，请稍后重试或切换关键词搜索。');
                     setSemanticRequestStatus('error');
                     const e = error as { response?: { status?: number; data?: { detail?: string } }; message?: string };
                     const status = e?.response?.status;
@@ -121,7 +125,7 @@ export default function MatchingPage() {
                     setSemanticErrorDetail(status ? `HTTP ${status}: ${detail}` : detail);
                 }
             } finally {
-                if (!cancelled) setIsSemanticLoading(false);
+                // no-op
             }
         };
         void load();
@@ -171,12 +175,71 @@ export default function MatchingPage() {
         return base;
     }, [policiesData, searchText, searchMode, activeTab, filters]);
 
-    const getScoreColor = (score: number) => {
-        if (score >= 90) return '#38a169';
-        if (score >= 70) return '#3182ce';
-        if (score >= 50) return '#ed8936';
-        return '#718096';
+    const getScoreTheme = (score: number): ScoreTheme => {
+        if (score >= 85) {
+            return {
+                color: '#006c47',
+                barGradient: 'linear-gradient(180deg, #8df7c1 0%, #00a76f 65%, #006c47 100%)',
+                glow: 'rgba(0, 167, 111, 0.25)',
+                edge: 'rgba(0, 113, 75, 0.3)',
+                pillBg: 'rgba(141, 247, 193, 0.18)',
+                pillBorder: 'rgba(0, 113, 75, 0.18)',
+                levelLabel: '高匹配',
+                ringBorder: 'rgba(0, 113, 75, 0.25)',
+                badgeBg: 'rgba(141, 247, 193, 0.28)',
+                badgeText: '#00714b',
+            };
+        }
+        if (score >= 70) {
+            return {
+                color: '#003d9b',
+                barGradient: 'linear-gradient(180deg, #b2c5ff 0%, #0c56d0 65%, #003d9b 100%)',
+                glow: 'rgba(12, 86, 208, 0.25)',
+                edge: 'rgba(0, 61, 155, 0.25)',
+                pillBg: 'rgba(218, 226, 255, 0.8)',
+                pillBorder: 'rgba(0, 61, 155, 0.15)',
+                levelLabel: '较高匹配',
+                ringBorder: 'rgba(12, 86, 208, 0.22)',
+                badgeBg: 'rgba(178, 197, 255, 0.55)',
+                badgeText: '#0040a2',
+            };
+        }
+        if (score >= 50) {
+            return {
+                color: '#7d5200',
+                barGradient: 'linear-gradient(180deg, #ffddb3 0%, #ffb950 65%, #7d5200 100%)',
+                glow: 'rgba(255, 185, 80, 0.25)',
+                edge: 'rgba(125, 82, 0, 0.25)',
+                pillBg: 'rgba(255, 221, 179, 0.55)',
+                pillBorder: 'rgba(125, 82, 0, 0.2)',
+                levelLabel: '中等匹配',
+                ringBorder: 'rgba(125, 82, 0, 0.2)',
+                badgeBg: 'rgba(255, 221, 179, 0.8)',
+                badgeText: '#624000',
+            };
+        }
+        return {
+            color: '#ba1a1a',
+            barGradient: 'linear-gradient(180deg, #ffdad6 0%, #ff5449 65%, #ba1a1a 100%)',
+            glow: 'rgba(255, 84, 73, 0.2)',
+            edge: 'rgba(186, 26, 26, 0.2)',
+            pillBg: 'rgba(255, 218, 214, 0.7)',
+            pillBorder: 'rgba(186, 26, 26, 0.2)',
+            levelLabel: '低匹配',
+            ringBorder: 'rgba(186, 26, 26, 0.2)',
+            badgeBg: 'rgba(255, 218, 214, 0.9)',
+            badgeText: '#93000a',
+        };
     };
+
+    const activeAdvancedCount = useMemo(() => {
+        let count = 0;
+        if (filters.policyLevel !== '全部') count++;
+        if (filters.departmentCategory !== '全部') count++;
+        if (filters.policySource !== '全部') count++;
+        if (filters.opcRelated !== '全部') count++;
+        return count;
+    }, [filters]);
 
     return (
         <div className="w-full max-w-[1400px] mx-auto space-y-6 animate-fade-in pb-16 px-4 md:px-8">
@@ -191,26 +254,6 @@ export default function MatchingPage() {
                             支持关键词搜索、语义搜索，以及按 PRD 2.4.1 维度进行分类筛选。
                         </p>
                     </div>
-                </div>
-            </div>
-
-            <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 flex items-center gap-8">
-                <div className="flex items-baseline gap-2">
-                    <span className="text-xs text-slate-500 font-medium uppercase tracking-wide">当前结果</span>
-                    <span className="text-3xl font-black text-slate-800 ml-2">{filteredPolicies.length}</span>
-                    <span className="text-sm text-slate-500">项</span>
-                    {searchMode === 'semantic' && isSemanticLoading && (
-                        <span className="text-xs text-blue-600 ml-2">语义检索中...</span>
-                    )}
-                    {searchMode === 'semantic' && semanticError && (
-                        <span className="text-xs text-red-600 ml-2">{semanticError}</span>
-                    )}
-                </div>
-                <div className="w-px h-10 bg-slate-200"></div>
-                <div className="flex items-baseline gap-2">
-                    <span className="text-xs text-emerald-600 font-medium uppercase tracking-wide">收藏政策</span>
-                    <span className="text-3xl font-black text-emerald-600 ml-2">{policiesData.filter((p) => p.isFavorited).length}</span>
-                    <span className="text-sm text-emerald-600">项</span>
                 </div>
             </div>
 
@@ -239,171 +282,265 @@ export default function MatchingPage() {
                     </button>
                 </div>
             </div>
-            {searchMode === 'semantic' && searchText.trim() && (
-                <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-600">
-                    语义调试：请求状态 {semanticRequestStatus}；API返回 {semanticApiCount} 条；页面展示 {filteredPolicies.length} 条
+
+            <div className="bg-indigo-50/60 border border-indigo-100 rounded-xl px-4 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+                <span className="font-semibold text-slate-600">共 <span className="text-slate-900">{filteredPolicies.length}</span> 条</span>
+                <span className="text-slate-400">|</span>
+                <span className="font-semibold text-slate-600">收藏 <span className="text-emerald-700">{policiesData.filter((p) => p.isFavorited).length}</span> 条</span>
+                {searchMode === 'semantic' && (
+                    <>
+                        <span className="text-slate-400">|</span>
+                        <span className={`inline-flex items-center gap-1.5 font-semibold ${semanticRequestStatus === 'error' ? 'text-red-600' : semanticRequestStatus === 'loading' ? 'text-blue-600' : 'text-slate-600'}`}>
+                            <span className={`w-1.5 h-1.5 rounded-full ${semanticRequestStatus === 'error' ? 'bg-red-500' : semanticRequestStatus === 'loading' ? 'bg-blue-500 animate-pulse' : 'bg-slate-400'}`}></span>
+                            {semanticRequestStatus === 'loading' ? '语义检索中' : semanticRequestStatus === 'error' ? '语义检索异常' : '语义检索就绪'}
+                        </span>
+                        {searchText.trim() && (
+                            <button
+                                onClick={() => setShowSemanticDebug((v) => !v)}
+                                className="ml-auto text-[11px] px-2.5 py-1 rounded-full border border-indigo-200 text-indigo-700 hover:bg-indigo-100 transition-colors"
+                            >
+                                {showSemanticDebug ? '收起调试' : '调试信息'}
+                            </button>
+                        )}
+                    </>
+                )}
+            </div>
+            {searchMode === 'semantic' && searchText.trim() && showSemanticDebug && (
+                <div className="bg-white border border-indigo-100 rounded-lg px-3 py-2 text-xs text-slate-600">
+                    请求状态 {semanticRequestStatus}；API返回 {semanticApiCount} 条；页面展示 {filteredPolicies.length} 条
                     {semanticErrorDetail ? `；错误：${semanticErrorDetail}` : ''}
                 </div>
             )}
 
-            <div className="flex items-center gap-3">
-                <button
-                    onClick={() => setActiveTab('all')}
-                    className={`px-5 py-2 rounded-lg text-sm font-semibold transition-all duration-200 ${activeTab === 'all' ? 'shadow-sm' : 'bg-white text-slate-600 hover:bg-slate-50 border border-slate-200'}`}
-                    style={activeTab === 'all' ? { backgroundColor: '#2563eb', color: '#ffffff' } : {}}
-                >
-                    全部
-                </button>
-                <button
-                    onClick={() => setActiveTab('100')}
-                    className={`px-5 py-2 rounded-lg text-sm font-semibold transition-all duration-200 ${activeTab === '100' ? 'text-white bg-emerald-600 shadow-sm' : 'bg-white text-slate-600 hover:bg-slate-50 border border-slate-200'}`}
-                >
-                    100% 极度吻合
-                </button>
-                <button
-                    onClick={() => setActiveTab('opc')}
-                    className={`px-5 py-2 rounded-lg text-sm font-semibold transition-all duration-200 flex items-center gap-2 ${activeTab === 'opc' ? 'text-white bg-slate-700 shadow-sm' : 'bg-white text-slate-600 hover:bg-slate-50 border border-slate-200'}`}
-                >
-                    <Building2 className="w-4 h-4" />
-                    OPC 专属
-                </button>
-            </div>
+            <div className="rounded-[1.75rem] border border-indigo-100/80 bg-gradient-to-br from-white via-indigo-50/30 to-blue-50/25 shadow-[0_10px_24px_rgba(37,99,235,0.08)] p-4 lg:p-6">
+                <div className="flex flex-col lg:flex-row gap-6 lg:gap-0">
+                <aside className="w-full lg:w-72 shrink-0 lg:pr-6 lg:border-r lg:border-indigo-100/90">
+                    <div className="lg:sticky lg:top-24 space-y-6">
+                        <div className="p-2">
+                            <div className="flex items-center justify-between mb-4">
+                                <h3 className="text-sm font-black tracking-tight text-slate-800">筛选条件</h3>
+                                <button
+                                    onClick={() =>
+                                        setFilters({
+                                            policyLevel: '全部',
+                                            supportType: '全部',
+                                            supportDomain: '全部',
+                                            applicableTarget: '全部',
+                                            departmentCategory: '全部',
+                                            policyStatus: '全部',
+                                            policySource: '全部',
+                                            opcRelated: '全部',
+                                            region: '全部',
+                                        })
+                                    }
+                                    className="text-[11px] px-2.5 py-1 rounded-full border border-slate-200 text-slate-500 hover:bg-slate-50 transition-colors"
+                                >
+                                    清空
+                                </button>
+                            </div>
 
-            <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 space-y-4">
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                    <FilterRow label="政策层级" options={filterConfig.policyLevel} value={filters.policyLevel} onChange={(v) => setFilters((f) => ({ ...f, policyLevel: v }))} />
-                    <FilterRow label="支持类型" options={filterConfig.supportType} value={filters.supportType} onChange={(v) => setFilters((f) => ({ ...f, supportType: v }))} />
-                    <FilterRow label="支持领域" options={filterConfig.supportDomain} value={filters.supportDomain} onChange={(v) => setFilters((f) => ({ ...f, supportDomain: v }))} />
-                    <FilterRow label="适用对象" options={filterConfig.applicableTarget} value={filters.applicableTarget} onChange={(v) => setFilters((f) => ({ ...f, applicableTarget: v }))} />
-                    <FilterRow label="部门归口" options={filterConfig.departmentCategory} value={filters.departmentCategory} onChange={(v) => setFilters((f) => ({ ...f, departmentCategory: v }))} />
-                    <FilterRow label="政策状态" options={filterConfig.policyStatus} value={filters.policyStatus} onChange={(v) => setFilters((f) => ({ ...f, policyStatus: v }))} />
-                    <FilterRow label="政策来源" options={filterConfig.policySource} value={filters.policySource} onChange={(v) => setFilters((f) => ({ ...f, policySource: v }))} />
-                    <FilterRow label="OPC相关" options={filterConfig.opcRelated} value={filters.opcRelated} onChange={(v) => setFilters((f) => ({ ...f, opcRelated: v }))} />
-                    <FilterRow label="地区" options={filterConfig.region} value={filters.region} onChange={(v) => setFilters((f) => ({ ...f, region: v }))} />
-                </div>
-            </div>
-
-            <div className="space-y-4">
-                {filteredPolicies.map((policy) => (
-                    <div
-                        key={policy.id}
-                        className="bg-white rounded-xl border border-slate-200 shadow-[0_1px_3px_rgba(0,0,0,0.04)] hover:shadow-[0_4px_12px_rgba(0,0,0,0.06)] transition-shadow duration-200 overflow-hidden"
-                    >
-                        <div className="flex">
-                            <div className="w-2 shrink-0 rounded-l-xl" style={{ backgroundColor: policy.blockers && policy.blockers.length > 0 ? '#ed8936' : '#38a169' }} />
-                            <div className="flex-1 p-5 md:p-6">
-                                <div className="flex items-start justify-between gap-4 mb-3">
-                                    <div className="flex-1">
-                                        <div className="flex items-center gap-2 mb-2 flex-wrap">
-                                            {policy.tags.map((tag) => (
-                                                <span key={tag} className="text-[11px] font-medium px-2 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
-                                                    {tag}
-                                                </span>
-                                            ))}
-                                            {policy.policyStatus && (
-                                                <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
-                                                    {policy.policyStatus}
-                                                </span>
-                                            )}
-                                        </div>
-                                        <h3 className="text-lg font-bold text-slate-800 leading-snug">{policy.title}</h3>
-                                    </div>
-                                    <div className="shrink-0 text-right">
-                                        <div className="text-[11px] text-slate-400 font-medium mb-0.5">智能匹配度</div>
-                                        <div className="text-3xl font-black tracking-tight" style={{ color: getScoreColor(policy.matchScore) }}>
-                                            {policy.matchScore}<span className="text-lg">%</span>
-                                        </div>
-                                        {searchMode === 'semantic' && typeof policy.semanticScore === 'number' && (
-                                            <div className="text-[11px] text-blue-600 font-semibold mt-1">
-                                                语义得分 {policy.semanticScore.toFixed(4)}
-                                            </div>
-                                        )}
+                            <div className="space-y-6">
+                                <div>
+                                    <p className="text-xs font-extrabold text-slate-700 mb-3 tracking-wide">政策层级</p>
+                                    <div className="space-y-2">
+                                        {filterConfig.policyLevel.map((opt) => (
+                                            <label key={opt} className="flex items-center gap-2 cursor-pointer group">
+                                                <input
+                                                    type="checkbox"
+                                                    checked={filters.policyLevel === opt}
+                                                    onChange={() => setFilters((f) => ({ ...f, policyLevel: opt }))}
+                                                    className="rounded border-slate-300 text-blue-700 focus:ring-blue-200"
+                                                />
+                                                <span className="text-sm text-slate-600 group-hover:text-blue-700 transition-colors">{opt}</span>
+                                            </label>
+                                        ))}
                                     </div>
                                 </div>
 
-                                <div className="flex items-center gap-5 mb-4 text-sm text-slate-500 flex-wrap">
-                                    <div className="flex items-center gap-1.5">
-                                        <MapPin className="w-3.5 h-3.5 opacity-60" />
-                                        <span>{policy.agency}</span>
+                                <div>
+                                    <p className="text-xs font-extrabold text-slate-700 mb-3 tracking-wide">扶持类型</p>
+                                    <div className="flex flex-wrap gap-2">
+                                        {filterConfig.supportType.map((opt) => (
+                                            <button
+                                                key={opt}
+                                                onClick={() => setFilters((f) => ({ ...f, supportType: opt }))}
+                                                className={`px-3 py-1.5 rounded-full text-xs font-bold transition-colors ${
+                                                    filters.supportType === opt
+                                                        ? 'bg-blue-700 text-white'
+                                                        : 'bg-indigo-50 text-slate-600 hover:bg-indigo-100'
+                                                }`}
+                                            >
+                                                {opt}
+                                            </button>
+                                        ))}
                                     </div>
-                                    <div className="flex items-center gap-1.5">
+                                </div>
+
+                                <div>
+                                    <p className="text-xs font-extrabold text-slate-700 mb-3 tracking-wide">所属领域</p>
+                                    <select
+                                        value={filters.supportDomain}
+                                        onChange={(e) => setFilters((f) => ({ ...f, supportDomain: e.target.value }))}
+                                        className="w-full rounded-xl border border-indigo-100 bg-indigo-50/60 px-3 py-2.5 text-sm text-slate-700 focus:border-blue-300 focus:ring-0"
+                                    >
+                                        {filterConfig.supportDomain.map((opt) => (
+                                            <option key={opt} value={opt}>
+                                                {opt}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+                            </div>
+
+                            <button
+                                onClick={() => setShowAdvancedFilters((v) => !v)}
+                                className={`mt-5 w-full text-xs px-3 py-2 rounded-xl border transition-colors ${
+                                    showAdvancedFilters
+                                        ? 'bg-slate-800 text-white border-slate-800'
+                                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                                }`}
+                            >
+                                {showAdvancedFilters ? '收起进阶筛选' : '展开进阶筛选'}
+                                {activeAdvancedCount > 0 ? ` (${activeAdvancedCount})` : ''}
+                            </button>
+
+                            {showAdvancedFilters && (
+                                <div className="space-y-5 pt-5 mt-5 border-t border-slate-100">
+                                    <FilterRow label="适用对象" options={filterConfig.applicableTarget} value={filters.applicableTarget} onChange={(v) => setFilters((f) => ({ ...f, applicableTarget: v }))} />
+                                    <FilterRow label="政策状态" options={filterConfig.policyStatus} value={filters.policyStatus} onChange={(v) => setFilters((f) => ({ ...f, policyStatus: v }))} />
+                                    <FilterRow label="地区" options={filterConfig.region} value={filters.region} onChange={(v) => setFilters((f) => ({ ...f, region: v }))} />
+                                    <FilterRow label="部门归口" options={filterConfig.departmentCategory} value={filters.departmentCategory} onChange={(v) => setFilters((f) => ({ ...f, departmentCategory: v }))} />
+                                    <FilterRow label="政策来源" options={filterConfig.policySource} value={filters.policySource} onChange={(v) => setFilters((f) => ({ ...f, policySource: v }))} />
+                                    <FilterRow label="OPC相关" options={filterConfig.opcRelated} value={filters.opcRelated} onChange={(v) => setFilters((f) => ({ ...f, opcRelated: v }))} />
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                </aside>
+
+                <div className="flex-1 space-y-4 lg:pl-6">
+                    <div className="flex items-center gap-3">
+                        <button
+                            onClick={() => setActiveTab('all')}
+                            className={`px-4 py-2 rounded-full text-sm font-semibold transition-all duration-200 ${activeTab === 'all' ? 'shadow-sm' : 'bg-white text-slate-600 hover:bg-slate-50 border border-slate-200'}`}
+                            style={activeTab === 'all' ? { backgroundColor: '#2563eb', color: '#ffffff' } : {}}
+                        >
+                            全部
+                        </button>
+                        <button
+                            onClick={() => setActiveTab('100')}
+                            className={`px-4 py-2 rounded-full text-sm font-semibold transition-all duration-200 ${activeTab === '100' ? 'text-white bg-emerald-600 shadow-sm' : 'bg-white text-slate-600 hover:bg-slate-50 border border-slate-200'}`}
+                        >
+                            100% 极度吻合
+                        </button>
+                        <button
+                            onClick={() => setActiveTab('opc')}
+                            className={`px-4 py-2 rounded-full text-sm font-semibold transition-all duration-200 flex items-center gap-2 ${activeTab === 'opc' ? 'text-white bg-slate-700 shadow-sm' : 'bg-white text-slate-600 hover:bg-slate-50 border border-slate-200'}`}
+                        >
+                            <Building2 className="w-4 h-4" />
+                            OPC 专属
+                        </button>
+                    </div>
+
+                    <div className="space-y-5">
+                {filteredPolicies.map((policy) => {
+                    const scoreTheme = getScoreTheme(policy.matchScore);
+                    return (
+                    <div
+                        key={policy.id}
+                        className="bg-gradient-to-br from-[#f1f3ff] via-[#faf9ff] to-[#e9edff] rounded-[1.5rem] border border-[#d8e2ff] shadow-[0_3px_12px_rgba(12,86,208,0.10)] hover:shadow-[0_14px_26px_rgba(12,86,208,0.15)] transition-all duration-300 overflow-hidden"
+                    >
+                        <div className="flex flex-col md:flex-row">
+                            <div
+                                className="relative h-1.5 md:h-auto md:w-2.5 shrink-0 rounded-t-[1.5rem] md:rounded-l-[1.5rem] md:rounded-tr-none overflow-hidden"
+                                style={{
+                                    background: scoreTheme.barGradient,
+                                    boxShadow: `inset -1px 0 0 ${scoreTheme.edge}, 0 0 16px ${scoreTheme.glow}`,
+                                }}
+                            >
+                                <div className="absolute top-0 left-0 right-0 h-8 bg-white/40 blur-[1px]" />
+                            </div>
+                            <div className="flex-1 p-6">
+                                <div className="flex items-start justify-between gap-4 mb-4">
+                                    <div className="flex-1">
+                                        <div className="flex items-center gap-2 mb-2 flex-wrap">
+                                            {policy.policyStatus && (
+                                                <span className="text-[10px] font-black uppercase tracking-wider px-2.5 py-1 rounded-md" style={{ backgroundColor: scoreTheme.badgeBg, color: scoreTheme.badgeText }}>
+                                                    {policy.policyStatus}
+                                                </span>
+                                            )}
+                                            <span className="text-xs font-medium text-slate-500">
+                                                发文：{policy.agency}
+                                            </span>
+                                        </div>
+                                        <h3 className="text-xl font-bold tracking-tight text-slate-900 leading-snug">{policy.title}</h3>
+                                    </div>
+                                </div>
+
+                                <p className="text-sm text-slate-600 leading-relaxed mb-5">
+                                    {policy.matchReason || `该政策预计可获得 ${policy.amount}，适用于${policy.applicableTarget || '科技企业'}，建议优先评估申报窗口与材料完整度。`}
+                                </p>
+
+                                <div className="flex flex-wrap items-center gap-6">
+                                    <div className="flex items-center gap-2">
+                                        <div
+                                            className="w-10 h-10 rounded-full border-2 flex items-center justify-center"
+                                            style={{ borderColor: scoreTheme.ringBorder }}
+                                        >
+                                            <span className="text-xs font-black" style={{ color: scoreTheme.color }}>
+                                                {policy.matchScore}%
+                                            </span>
+                                        </div>
+                                        <span className="text-xs font-bold text-slate-600">精准匹配度</span>
+                                    </div>
+                                    <div className="flex flex-wrap gap-2">
+                                        {policy.tags.slice(0, 3).map((tag) => (
+                                            <span key={tag} className="px-3 py-1 bg-white/70 text-blue-700 text-[11px] font-bold rounded-full border border-blue-100">
+                                                {tag}
+                                            </span>
+                                        ))}
+                                    </div>
+                                    <div className="flex items-center gap-1.5 text-xs text-slate-500">
                                         <Tag className="w-3.5 h-3.5 opacity-60" />
                                         <span>{policy.amount}</span>
                                     </div>
-                                    <div className="flex items-center gap-1.5">
+                                    <div className="flex items-center gap-1.5 text-xs text-slate-500">
                                         <Users className="w-3.5 h-3.5 opacity-60" />
                                         <span>{policy.applicableTarget || '科技企业'}</span>
                                     </div>
                                 </div>
-
-                                {policy.matchReason && (
-                                    <div className="bg-slate-50 border border-slate-100 rounded-lg p-4 mb-4">
-                                        <div className="flex items-start gap-2.5">
-                                            <div className="mt-0.5 shrink-0">
-                                                <AlertCircle className="w-4 h-4 text-blue-500" />
-                                            </div>
-                                            <div>
-                                                <div className="text-xs font-bold text-slate-600 mb-1">匹配理由</div>
-                                                <p className="text-sm text-slate-600 leading-relaxed">{policy.matchReason}</p>
-                                            </div>
-                                        </div>
-                                    </div>
-                                )}
-
-                                {policy.blockers && policy.blockers.length > 0 && (
-                                    <div className="space-y-2">
-                                        {policy.blockers.map((blocker, idx) => (
-                                            <div
-                                                key={idx}
-                                                className={`p-3 rounded-lg flex items-start gap-2.5 border text-sm ${blocker.isLogicLock ? 'bg-orange-50 border-orange-200' : 'bg-blue-50 border-blue-100'}`}
-                                            >
-                                                <div className={`mt-0.5 shrink-0 ${blocker.isLogicLock ? 'text-orange-500' : 'text-blue-500'}`}>
-                                                    {blocker.isLogicLock ? <Lock className="w-4 h-4" /> : <AlertCircle className="w-4 h-4" />}
-                                                </div>
-                                                <div>
-                                                    <span className={`font-bold ${blocker.isLogicLock ? 'text-orange-700' : 'text-slate-700'}`}>
-                                                        {blocker.isLogicLock && (
-                                                            <span className="inline-block mr-1.5 px-1.5 py-0.5 rounded text-[10px] bg-orange-500 text-white uppercase tracking-wider align-middle">致命项</span>
-                                                        )}
-                                                        {blocker.message}
-                                                    </span>
-                                                    {blocker.gap && <p className="text-xs text-slate-500 mt-1">{blocker.gap}</p>}
-                                                </div>
-                                            </div>
-                                        ))}
-                                    </div>
-                                )}
                             </div>
 
-                            <div className="shrink-0 w-44 border-l border-slate-100 bg-slate-50/50 flex flex-col items-center justify-center p-4 gap-3">
-                                <button
-                                    onClick={() => navigate(`/policy/${policy.id}`)}
-                                    className="w-full flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg font-semibold text-sm shadow-sm transition-colors duration-200"
-                                    style={{ backgroundColor: '#2563eb', color: '#ffffff' }}
-                                >
-                                    <Eye className="w-4 h-4" />
-                                    查看政策详情
-                                </button>
+                            <div className="shrink-0 md:w-44 border-t md:border-t-0 md:border-l border-indigo-100 bg-white/45 flex md:flex-col items-center justify-center p-4 gap-3">
                                 <button
                                     onClick={() => { void handleToggleFavorite(policy.id); }}
-                                    className={`w-full flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg font-semibold text-sm border transition-colors duration-200 ${
+                                    className={`w-11 h-11 flex items-center justify-center rounded-full border transition-colors duration-200 ${
                                         policy.isFavorited
                                             ? 'bg-amber-50 border-amber-200 text-amber-700'
                                             : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
                                     }`}
                                 >
                                     <Star className={`w-4 h-4 ${policy.isFavorited ? 'fill-amber-500 text-amber-500' : ''}`} />
-                                    {policy.isFavorited ? '已收藏' : '收藏政策'}
+                                </button>
+                                <button
+                                    onClick={() => navigate(`/policy/${policy.id}`)}
+                                    className="px-6 py-2.5 bg-blue-700 text-white rounded-full font-bold text-sm shadow-sm hover:bg-blue-800 transition-colors"
+                                >
+                                    查看详情
                                 </button>
                             </div>
                         </div>
                     </div>
-                ))}
+                );
+                })}
                 {filteredPolicies.length === 0 && (
                     <div className="bg-white rounded-xl border border-slate-200 p-12 text-center text-slate-500 text-sm">
                         暂无符合筛选条件的政策
                     </div>
                 )}
+            </div>
+                </div>
+                </div>
             </div>
         </div>
     );
@@ -422,16 +559,16 @@ function FilterRow({
 }) {
     return (
         <div className="space-y-2">
-            <p className="text-xs font-semibold text-slate-500">{label}</p>
+            <p className="text-xs font-extrabold text-slate-700 tracking-wide">{label}</p>
             <div className="flex flex-wrap gap-2">
                 {options.map((opt) => (
                     <button
                         key={opt}
                         onClick={() => onChange(opt)}
-                        className={`text-xs px-3 py-1.5 rounded-lg border transition-colors ${
+                        className={`text-xs px-3 py-1.5 rounded-full border transition-colors ${
                             value === opt
-                                ? 'bg-blue-600 border-blue-600 text-white'
-                                : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                                ? 'bg-blue-700 border-blue-700 text-white'
+                                : 'bg-indigo-50/80 border-indigo-100 text-slate-600 hover:bg-indigo-100'
                         }`}
                     >
                         {opt}

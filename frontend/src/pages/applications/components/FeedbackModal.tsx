@@ -5,12 +5,14 @@ interface FeedbackModalProps {
     isOpen: boolean;
     policyTitle: string;
     onClose: () => void;
+    onSubmit: (payload: { result: 'passed' | 'rejected' | 'returned'; rejectReason?: string; grantAmount?: string }) => Promise<void> | void;
 }
 
-export default function FeedbackModal({ isOpen, policyTitle, onClose }: FeedbackModalProps) {
+export default function FeedbackModal({ isOpen, policyTitle, onClose, onSubmit }: FeedbackModalProps) {
     const [result, setResult] = useState<'passed' | 'rejected' | 'returned' | ''>('');
     const [rejectReason, setRejectReason] = useState('');
     const [grantAmount, setGrantAmount] = useState('');
+    const [isSubmitting, setIsSubmitting] = useState(false);
 
     if (!isOpen) return null;
 
@@ -19,6 +21,24 @@ export default function FeedbackModal({ isOpen, policyTitle, onClose }: Feedback
         { value: 'rejected' as const, label: '未通过', icon: AlertTriangle, color: '#e53e3e', bg: '#fff5f5' },
         { value: 'returned' as const, label: '已退回', icon: RotateCcw, color: '#ed8936', bg: '#fffaf0' },
     ];
+
+    const handleSubmit = async () => {
+        if (!result || isSubmitting) return;
+        setIsSubmitting(true);
+        try {
+            await onSubmit({
+                result,
+                rejectReason: rejectReason.trim() || undefined,
+                grantAmount: grantAmount.trim() || undefined,
+            });
+            setResult('');
+            setRejectReason('');
+            setGrantAmount('');
+            onClose();
+        } finally {
+            setIsSubmitting(false);
+        }
+    };
 
     return (
         <div className="fixed inset-0 z-50 flex items-center justify-center">
@@ -130,12 +150,13 @@ export default function FeedbackModal({ isOpen, policyTitle, onClose }: Feedback
                     </button>
                     <button
                         disabled={!result}
+                        onClick={() => void handleSubmit()}
                         className={`px-5 py-2.5 rounded-xl text-sm font-bold text-white transition-all ${result
                             ? 'bg-blue-600 hover:bg-blue-700 shadow-sm'
                             : 'bg-slate-300 cursor-not-allowed'
                             }`}
                     >
-                        提交反馈
+                        {isSubmitting ? '提交中...' : '提交反馈'}
                     </button>
                 </div>
             </div>
