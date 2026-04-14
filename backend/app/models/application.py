@@ -36,6 +36,13 @@ class Application(Base):
     reject_reason: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     grant_amount: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
 
+    estimated_amount_min: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    estimated_amount_max: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    estimated_amount_text: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    estimated_amount_confidence: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    estimated_amount_explain: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+    estimated_amount_version: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+
     progress_logs: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())

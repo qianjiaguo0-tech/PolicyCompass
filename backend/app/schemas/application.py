@@ -26,6 +26,12 @@ class ApplicationResponse(BaseModel):
     reject_reason: str | None = None
     result_screenshot_url: str | None = None
     grant_amount: float | None = None
+    estimated_amount_min: float | None = None
+    estimated_amount_max: float | None = None
+    estimated_amount_text: str | None = None
+    estimated_amount_confidence: float | None = None
+    estimated_amount_explain: dict | None = None
+    estimated_amount_version: str | None = None
     progress_logs: dict | None = None
     policy_title: str | None = None
     policy_agency: str | None = None

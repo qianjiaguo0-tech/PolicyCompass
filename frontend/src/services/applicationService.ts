@@ -23,6 +23,12 @@ interface ApplicationApi {
     actual_result?: string | null;
     reject_reason?: string | null;
     grant_amount?: number | null;
+    estimated_amount_min?: number | null;
+    estimated_amount_max?: number | null;
+    estimated_amount_text?: string | null;
+    estimated_amount_confidence?: number | null;
+    estimated_amount_explain?: Record<string, unknown> | null;
+    estimated_amount_version?: string | null;
     result_screenshot_url?: string | null;
     policy_title?: string | null;
     policy_agency?: string | null;
@@ -151,7 +157,7 @@ const mapApplicationApi = (row: ApplicationApi): ApplicationRecord => {
         id: row.id,
         policyTitle: row.policy_title || mockMeta?.title || `政策 ${row.id}`,
         agency: row.policy_agency || mockMeta?.agency || '-',
-        amount: row.policy_amount || mockMeta?.amount || toWan(row.grant_amount, null),
+        amount: row.estimated_amount_text || row.policy_amount || mockMeta?.amount || toWan(row.grant_amount, null),
         status: mappedStatus,
         materialGenerateTime: row.created_at ? row.created_at.slice(0, 10) : '-',
         preReviewTime: mappedPreReviewTime || (row.created_at ? row.created_at.slice(0, 10) : undefined),
