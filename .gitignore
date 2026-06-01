@@ -51,10 +51,15 @@ uploads/
 docker/data/
 
 # Agent / AI Config
+.claude/
 .agents/
 .agent/
 _agents/
 _agent/
+
+# Local scratch / imported experiments
+test_materials/
+stitch_v2/
 
 # PRD Documents
 docs/*.txt

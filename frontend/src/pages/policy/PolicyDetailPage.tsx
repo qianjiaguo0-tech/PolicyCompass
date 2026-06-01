@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useRef, useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
     ChevronLeft,
@@ -14,24 +14,46 @@ import {
     ArrowDownToLine,
     Star,
     ArrowRight,
-    ArrowDown
+    ArrowDown,
+    Upload
 } from 'lucide-react';
 
 import { PolicyService } from '../../services/policyService';
+import { ApplicationService } from '../../services/applicationService';
 import type { PolicyDetail } from '../../types/policy';
 
 export default function PolicyDetailPage() {
     const { id } = useParams();
     const navigate = useNavigate();
     const [policy, setPolicy] = useState<PolicyDetail | null>(null);
+    const [generatedApplicationId, setGeneratedApplicationId] = useState<string | null>(null);
     const [isLoading, setIsLoading] = useState(true);
+    const [isGeneratingMaterial, setIsGeneratingMaterial] = useState(false);
+    const [uploadingConditionIndex, setUploadingConditionIndex] = useState<number | null>(null);
+    const [reviewingConditions, setReviewingConditions] = useState<Record<number, { materialId: string; status: string }>>({});
+    const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+    const reloadPolicy = async () => {
+        const data = await PolicyService.getPolicyDetail(id || 'p1');
+        setPolicy(data);
+    };
+
+    const reloadGeneratedApplication = async (policyId: string) => {
+        try {
+            const generatedApp = await ApplicationService.getGeneratedApplicationForPolicy(policyId);
+            setGeneratedApplicationId(generatedApp?.id || null);
+        } catch (error) {
+            console.error('Failed to load generated application:', error);
+            setGeneratedApplicationId(null);
+        }
+    };
 
     useEffect(() => {
         const fetchPolicy = async () => {
             try {
                 // If ID is completely missing, defaults to p1 inside the service layer
-                const data = await PolicyService.getPolicyDetail(id || 'p1');
-                setPolicy(data);
+                await reloadPolicy();
+                await reloadGeneratedApplication(id || 'p1');
             } catch (error) {
                 console.error("Failed to load policy:", error);
             } finally {
@@ -85,9 +107,151 @@ export default function PolicyDetailPage() {
         const suffix = focusId ? `?focus=${encodeURIComponent(focusId)}` : '';
         navigate(`/policy/${policy.id}/blockers${suffix}`);
     };
+    const primaryBlocker = policy.blockers[0];
+    const missingRequiredEvidence = policy.conditions.required.filter((cond: any) => !cond.met);
+    const canGenerateMaterial = missingRequiredEvidence.length === 0;
+    const primaryBlockerText = missingRequiredEvidence.length
+        ? `还有 ${missingRequiredEvidence.length} 项必要佐证材料待补齐`
+        : primaryBlocker?.text || primaryBlocker?.message || '暂无待解决卡点';
+    const openMaterialUpload = (event: React.MouseEvent, index: number) => {
+        event.stopPropagation();
+        setUploadingConditionIndex(index);
+        fileInputRef.current?.click();
+    };
+    const pollReviewStatus = async (materialId: string, conditionIndex: number, maxRetries = 45) => {
+        for (let i = 0; i < maxRetries; i++) {
+            await new Promise(resolve => setTimeout(resolve, 2000));
+            try {
+                const status = await ApplicationService.getMaterialReviewStatus(materialId);
+                if (status.reviewStatus === 'reviewing') continue;
+
+                const detail = status.reviewDetail as any;
+                if (status.reviewStatus === 'passed') {
+                    setPolicy((current) => {
+                        if (!current) return current;
+                        return {
+                            ...current,
+                            conditions: {
+                                ...current.conditions,
+                                required: current.conditions.required.map((item, idx) => idx === conditionIndex
+                                    ? {
+                                        ...item,
+                                        met: true,
+                                        passed: true,
+                                        gap: `已上传材料核验通过${detail?.material_name ? `：${detail.material_name}` : ''}`,
+                                        evidenceReview: detail,
+                                    }
+                                    : item),
+                            },
+                        };
+                    });
+                } else if (status.reviewStatus === 'failed') {
+                    const reason = detail?.reason || '材料证据不足';
+                    const missing = Array.isArray(detail?.missing) && detail.missing.length
+                        ? `\n缺失项：${detail.missing.join('、')}`
+                        : '';
+                    window.alert(`材料核验未通过\n\n原因：${reason}${missing}`);
+                }
+                setReviewingConditions(prev => {
+                    const next = { ...prev };
+                    delete next[conditionIndex];
+                    return next;
+                });
+                await reloadPolicy();
+                return;
+            } catch {
+                // ignore polling errors, retry
+            }
+        }
+        setReviewingConditions(prev => {
+            const next = { ...prev };
+            delete next[conditionIndex];
+            return next;
+        });
+        window.alert('材料核验超时，请稍后在素材管理中查看核验结果。');
+    };
+
+    const handleMaterialFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+        const file = event.target.files?.[0];
+        event.target.value = '';
+        if (!file) return;
+        const conditionIndex = uploadingConditionIndex;
+        setUploadingConditionIndex(null);
+        const condition = typeof conditionIndex === 'number' ? policy?.conditions.required[conditionIndex] : null;
+        if (!condition || typeof conditionIndex !== 'number') {
+            window.alert('未找到当前要佐证的政策要求，请重新点击上传。');
+            return;
+        }
+        try {
+            const material = await ApplicationService.uploadPolicyEvidenceMaterial(file, policy!.id, condition.text, conditionIndex);
+            if (material.reviewStatus === 'reviewing') {
+                setReviewingConditions(prev => ({ ...prev, [conditionIndex]: { materialId: material.id, status: 'reviewing' } }));
+                pollReviewStatus(material.id, conditionIndex);
+            } else {
+                await reloadPolicy();
+            }
+        } catch (error: any) {
+            const detail = error?.response?.data?.detail;
+            window.alert(`上传失败：${typeof detail === 'string' ? detail : detail?.message || error?.message || '未知错误'}`);
+        }
+    };
+    const handleGenerateMaterial = async (forceRegenerate = false) => {
+        if (!policy || isGeneratingMaterial) return;
+        if (generatedApplicationId && !forceRegenerate) {
+            navigate(`/applications/${generatedApplicationId}/materials`);
+            return;
+        }
+        if (!canGenerateMaterial) {
+            window.alert(`请先补齐必要佐证材料后再生成申报材料。\n\n待补齐：\n${missingRequiredEvidence.map((item: any, idx: number) => `${idx + 1}. ${item.text}`).join('\n')}`);
+            return;
+        }
+        setIsGeneratingMaterial(true);
+        try {
+            const app = await ApplicationService.generateApplicationMaterial(policy.id);
+            setGeneratedApplicationId(app.id);
+            navigate(`/applications/${app.id}/materials`);
+        } catch (error: any) {
+            const detail = error?.response?.data?.detail;
+            const message = typeof detail === 'string'
+                ? detail
+                : detail?.message || error?.message || '生成申报材料失败';
+            const missing = Array.isArray(detail?.missing_requirements)
+                ? `\n\n缺少：\n${detail.missing_requirements.map((item: string, idx: number) => `${idx + 1}. ${item}`).join('\n')}`
+                : '';
+            window.alert(`${message}${missing}`);
+        } finally {
+            setIsGeneratingMaterial(false);
+        }
+    };
+    const policyStatusMeta = policy.status === 'closed'
+        ? {
+            label: '已截止',
+            className: 'bg-slate-500/10 text-slate-600 border-slate-500/20',
+        }
+        : policy.status === 'upcoming'
+            ? {
+                label: '即将开始',
+                className: 'bg-blue-500/10 text-blue-600 border-blue-500/20',
+            }
+        : policy.status === 'expiring'
+            ? {
+                label: '即将截止',
+                className: 'bg-amber-500/10 text-amber-600 border-amber-500/20',
+            }
+            : {
+                label: '开放申报',
+                className: 'bg-green-500/10 text-green-600 border-green-500/20',
+            };
 
     return (
         <div className="space-y-6 max-w-5xl mx-auto pb-12">
+            <input
+                ref={fileInputRef}
+                type="file"
+                className="hidden"
+                accept=".txt,.md,.csv,.pdf,.doc,.docx,.xls,.xlsx"
+                onChange={handleMaterialFileChange}
+            />
             {/* Top Navigation */}
             <div className="flex items-center gap-2 text-adaptive-text-muted hover:text-brand-tech cursor-pointer w-fit transition-colors" onClick={() => navigate(-1)}>
                 <ChevronLeft className="w-5 h-5" />
@@ -100,8 +264,8 @@ export default function PolicyDetailPage() {
                 <div className="flex flex-col md:flex-row md:items-start justify-between gap-4 mb-6">
                     <div>
                         <div className="flex items-center gap-3 mb-2">
-                            <span className="px-2.5 py-1 text-xs font-bold rounded-md bg-green-500/10 text-green-600 border border-green-500/20">
-                                申报中
+                            <span className={`px-2.5 py-1 text-xs font-bold rounded-md border ${policyStatusMeta.className}`}>
+                                {policyStatusMeta.label}
                             </span>
                             <span className="text-xs font-medium text-brand-tech bg-brand-tech/10 px-2 py-0.5 rounded">
                                 {policy.id}
@@ -141,61 +305,82 @@ export default function PolicyDetailPage() {
                         <h2 className="flex items-center gap-2 text-lg font-bold text-brand-deep mb-4">
                             <Sparkles className="w-5 h-5 text-brand-tech" /> AI 通俗解读
                         </h2>
-                        <div className="prose prose-sm text-adaptive-text relative z-10 leading-relaxed">
-                            <p>
-                                这是一项鼓励企业发展**人工智能核心技术**和**算力租赁**的综合性补贴政策。
-                            </p>
-                            <p>
-                                **划重点**：如果你买/租了智算算力（比如 A800 节点），政府可以给你报销 30%，最高拿 200 万！另外，如果有重大的 AI 研发项目（比如搞大模型底座研发），还能申请最高 500 万的研发补贴。
-                            </p>
-                            <p>
-                                **避坑指南**：门槛是营收和专利，必须有实际发票，且必须在苏州市内产生。如果是“专精特新”企业或者发明专利多于3项，会有明显的加分，提高中标率。
-                            </p>
+                        <div className="prose prose-sm text-adaptive-text relative z-10 leading-relaxed whitespace-pre-line">
+                            {policy.interpretation?.trim() ? (
+                                <p>{policy.interpretation}</p>
+                            ) : (
+                                <p className="text-adaptive-text-muted">暂无 AI 解读，请先完成政策结构化。</p>
+                            )}
                         </div>
                     </div>
 
-                    {/* 5. Deconstructed Conditions */}
+                    {/* 5. Material Verification */}
                     <div className="bg-white rounded-2xl shadow-sm border border-adaptive-border p-6 md:p-8">
-                        <h2 className="text-xl font-bold text-brand-deep mb-6">申报条件拆解</h2>
+                        <h2 className="text-xl font-bold text-brand-deep mb-6">申报资料核验</h2>
 
                         <div className="space-y-6">
                             {/* Required */}
                             <div>
                                 <h3 className="text-sm font-bold text-brand-deep mb-3 inline-block px-3 py-1 bg-slate-100 rounded-md">
-                                    必要条件 (必须全部满足)
+                                    必要佐证材料 / 核验证据
                                 </h3>
                                 <div className="space-y-2">
-                                    {policy.conditions.required.map((cond: any, i: number) => (
+                                    {policy.conditions.required.map((cond: any, i: number) => {
+                                        const isReviewing = !!reviewingConditions[i];
+                                        const rowStyle = cond.met
+                                            ? 'border-green-100 bg-green-50/50'
+                                            : isReviewing
+                                                ? 'border-amber-100 bg-amber-50/50'
+                                                : 'border-red-100 bg-red-50/50 cursor-pointer hover:bg-red-50/80';
+                                        const dotStyle = cond.met ? 'bg-green-500' : isReviewing ? 'bg-amber-500 animate-pulse' : 'bg-red-500';
+                                        return (
                                         <div
                                             key={i}
-                                            className={`flex items-center justify-between p-3 rounded-lg border ${cond.met ? 'border-green-100 bg-green-50/50' : 'border-red-100 bg-red-50/50 cursor-pointer hover:bg-red-50/80'}`}
+                                            className={`flex items-center justify-between p-3 rounded-lg border ${rowStyle}`}
                                             onClick={() => {
-                                                if (!cond.met) {
+                                                if (!cond.met && !isReviewing) {
                                                     const detailId = policy.blockerDetails?.[0]?.id || `${i}`;
                                                     openBlockerDetails(detailId);
                                                 }
                                             }}
                                         >
                                             <div className="flex items-center gap-3">
-                                                <div className={`w-2 h-2 rounded-full ${cond.met ? 'bg-green-500' : 'bg-red-500'}`}></div>
+                                                <div className={`w-2 h-2 rounded-full ${dotStyle}`}></div>
                                                 <span className="text-sm font-medium text-slate-700">{cond.text}</span>
                                             </div>
-                                            <div className="flex items-center gap-2">
+                                            <div className="flex items-center gap-2 shrink-0">
                                                 {cond.met ? (
-                                                    <span className="flex items-center gap-1 text-xs font-bold text-green-600"><CheckCircle2 className="w-4 h-4" /> 已满足</span>
+                                                    <span className="flex items-center gap-1 text-xs font-bold text-green-600"><CheckCircle2 className="w-4 h-4" /> 已佐证</span>
+                                                ) : isReviewing ? (
+                                                    <span className="flex items-center gap-1 text-xs font-bold text-amber-600">
+                                                        <span className="inline-block w-3.5 h-3.5 border-2 border-amber-500 border-t-transparent rounded-full animate-spin" />
+                                                        核验中...
+                                                    </span>
                                                 ) : (
-                                                    <span className="flex items-center gap-1 text-xs font-bold text-red-600"><XCircle className="w-4 h-4" /> 未满足 {cond.gap && `(${cond.gap})`}</span>
+                                                    <>
+                                                        <span className="flex items-center gap-1 text-xs font-bold text-red-600"><XCircle className="w-4 h-4" /> 待佐证 {cond.gap && `(${cond.gap})`}</span>
+                                                        <button
+                                                            type="button"
+                                                            onClick={(event) => openMaterialUpload(event, i)}
+                                                            disabled={uploadingConditionIndex === i}
+                                                            className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white border border-red-200 text-xs font-bold text-red-600 hover:bg-red-50 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
+                                                        >
+                                                            <Upload className="w-3.5 h-3.5" />
+                                                            {uploadingConditionIndex === i ? '上传中' : '上传材料'}
+                                                        </button>
+                                                    </>
                                                 )}
                                             </div>
                                         </div>
-                                    ))}
+                                        );
+                                    })}
                                 </div>
                             </div>
 
                             {/* Bonus */}
                             <div>
                                 <h3 className="text-sm font-bold text-brand-deep mb-3 inline-block px-3 py-1 bg-brand-tech/10 text-brand-tech rounded-md">
-                                    加分条件 (满足可提高评审得分)
+                                    加分佐证材料
                                 </h3>
                                 <div className="space-y-2">
                                     {policy.conditions.bonus.map((cond: any, i: number) => (
@@ -207,9 +392,9 @@ export default function PolicyDetailPage() {
                                             <div className="flex items-center gap-4">
                                                 <span className="text-xs font-bold text-brand-tech bg-brand-tech/10 px-2 py-0.5 rounded">{cond.score}</span>
                                                 {cond.met ? (
-                                                    <span className="text-xs font-bold text-green-600 flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5" /> 具备</span>
+                                                    <span className="text-xs font-bold text-green-600 flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5" /> 已佐证</span>
                                                 ) : (
-                                                    <span className="text-xs text-slate-400">未具备</span>
+                                                    <span className="text-xs text-slate-400">待佐证</span>
                                                 )}
                                             </div>
                                         </div>
@@ -220,7 +405,7 @@ export default function PolicyDetailPage() {
                             {/* Exclusion */}
                             <div>
                                 <h3 className="text-sm font-bold text-brand-deep mb-3 inline-block px-3 py-1 bg-slate-100 rounded-md">
-                                    排除条件 (触发任一项则无法申报)
+                                    风险/排除项核验
                                 </h3>
                                 <div className="space-y-2">
                                     {policy.conditions.exclusion.map((cond: any, i: number) => (
@@ -230,7 +415,7 @@ export default function PolicyDetailPage() {
                                                 <span className="text-sm font-medium text-slate-700">{cond.text}</span>
                                             </div>
                                             <div className="flex items-center gap-2 text-green-600 text-xs font-bold">
-                                                <CheckCircle2 className="w-4 h-4" /> 通过
+                                                <CheckCircle2 className="w-4 h-4" /> 未发现风险
                                             </div>
                                         </div>
                                     ))}
@@ -331,11 +516,11 @@ export default function PolicyDetailPage() {
                                                 onClick={() => openBlockerDetails(policy.blockerDetails?.[idx]?.id || `${idx}`)}
                                                 className="text-left text-xs text-adaptive-text leading-tight hover:text-brand-tech transition-colors"
                                             >
-                                                {blocker.text}
+                                                {blocker.text || blocker.message || '存在待补充材料'}
                                             </button>
                                         </div>
                                         {/* Progress bar if applicable */}
-                                        {blocker.target > 1 && (
+                                        {typeof blocker.target === 'number' && typeof blocker.current === 'number' && blocker.target > 1 && (
                                             <div className="w-full h-1.5 bg-gray-100 rounded-full overflow-hidden ml-6 w-[calc(100%-24px)]">
                                                 <div
                                                     className={`h-full rounded-full ${blocker.type === 'critical' ? 'bg-red-500' : 'bg-warning'}`}
@@ -475,9 +660,15 @@ export default function PolicyDetailPage() {
                             <Target className="w-6 h-6 text-brand-tech" />
                         </div>
                         <div className="flex flex-col">
-                            <span className="text-sm font-bold text-brand-deep">我的匹配度: <span className="text-xl text-brand-tech font-black">80%</span></span>
+                            <span className="text-sm font-bold text-brand-deep">我的匹配度: <span className="text-xl text-brand-tech font-black">{policy.matchScore}%</span></span>
                             <span className="text-xs text-adaptive-text-muted truncate max-w-[300px] md:max-w-[400px]">
-                                <span className="font-bold text-red-500 mr-1">卡点:</span>研发费用占比当前2.5%，需≥3% <span className="mx-1 opacity-50">|</span> <span className="text-brand-tech font-bold">建议:</span>增加研发投入约50万元可达标
+                                <span className="font-bold text-red-500 mr-1">卡点:</span>{primaryBlockerText}
+                                {primaryBlocker?.gap && (
+                                    <>
+                                        <span className="mx-1 opacity-50">|</span>
+                                        <span className="text-brand-tech font-bold">建议:</span>{primaryBlocker.gap}
+                                    </>
+                                )}
                             </span>
                         </div>
                     </div>
@@ -487,10 +678,26 @@ export default function PolicyDetailPage() {
                             <Star className="w-4 h-4 text-orange-400" />
                             收藏政策
                         </button>
-                        <button className="flex-1 md:flex-none flex items-center justify-center gap-2 px-6 py-3 rounded-lg bg-brand-tech text-white font-bold shadow-lg shadow-brand-tech/30 hover:bg-blue-600 transition-all ring-offset-2 hover:ring-2 hover:ring-brand-tech">
+                        <button
+                            onClick={() => handleGenerateMaterial(false)}
+                            disabled={isGeneratingMaterial || (!generatedApplicationId && !canGenerateMaterial)}
+                            title={!generatedApplicationId && !canGenerateMaterial ? `还有 ${missingRequiredEvidence.length} 项必要佐证材料待补齐` : undefined}
+                            className="flex-1 md:flex-none flex items-center justify-center gap-2 px-6 py-3 rounded-lg bg-brand-tech text-white font-bold shadow-lg shadow-brand-tech/30 hover:bg-blue-600 transition-all ring-offset-2 hover:ring-2 hover:ring-brand-tech disabled:opacity-60 disabled:cursor-not-allowed"
+                        >
                             <ArrowDownToLine className="w-4 h-4" />
-                            生成申报材料
+                            {isGeneratingMaterial ? '生成中...' : generatedApplicationId ? '查看申报材料' : canGenerateMaterial ? '生成申报材料' : '请先补齐佐证'}
                         </button>
+                        {generatedApplicationId && (
+                            <button
+                                onClick={() => handleGenerateMaterial(true)}
+                                disabled={isGeneratingMaterial || !canGenerateMaterial}
+                                title={!canGenerateMaterial ? `还有 ${missingRequiredEvidence.length} 项必要佐证材料待补齐` : undefined}
+                                className="flex-1 md:flex-none flex items-center justify-center gap-2 px-4 py-3 rounded-lg border border-brand-tech text-brand-tech font-bold hover:bg-brand-tech/5 transition-all disabled:opacity-60 disabled:cursor-not-allowed"
+                            >
+                                <Sparkles className="w-4 h-4" />
+                                重新生成
+                            </button>
+                        )}
                     </div>
                 </div>
             </div>

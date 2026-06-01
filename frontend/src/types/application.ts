@@ -16,6 +16,8 @@ export interface ApplicationRecord {
     policyTitle: string;
     agency: string;
     amount: string;
+    estimatedAmountText?: string;
+    estimatedAmountConfidence?: number;
     status: AppStatus;
 
     // 时间线
@@ -45,6 +47,8 @@ export interface ApplicationRecord {
 export type MaterialCategory = 'license' | 'finance' | 'qualification' | 'ip' | 'personnel' | 'project';
 export type MaterialStatus = 'valid' | 'expiring' | 'expired';
 
+export type MaterialReviewStatus = 'none' | 'reviewing' | 'passed' | 'failed';
+
 export interface MaterialItem {
     id: string;
     name: string;
@@ -57,7 +61,34 @@ export interface MaterialItem {
     fileType: string;
     fileSize?: number;              // 字节
     ocrContent?: string;            // OCR 原始文本
-    extractedData?: Record<string, string>;  // 结构化提取数据
+    extractedData?: Record<string, unknown>;  // 结构化提取数据
+    reviewStatus?: MaterialReviewStatus;
+    reviewDetail?: Record<string, unknown>;
+}
+
+export interface MaterialReviewStatusData {
+    id: string;
+    reviewStatus: MaterialReviewStatus;
+    reviewDetail?: Record<string, unknown>;
+    fileName: string;
+}
+
+// ==================== 企业成果 ====================
+
+export type AchievementType = 'certification' | 'funding' | 'filing' | 'other';
+
+export interface AchievementItem {
+    id: string;
+    enterpriseId: string;
+    policyId?: string | null;
+    applicationId?: string | null;
+    achievementType: AchievementType;
+    title: string;
+    description?: string | null;
+    grantAmount?: number | null;
+    grantedAt?: string | null;
+    evidence?: Record<string, unknown> | null;
+    createdAt: string;
 }
 
 // ==================== 材料工厂 ====================
@@ -104,6 +135,10 @@ export interface MaterialDetailData {
     agency: string;
     completeness: number;            // 0-100 材料完整度
     checklist: ChecklistItem[];
+    generatedDocuments?: Array<{
+        name: string;
+        content: string;
+    }>;
     smartSuggestions: string[];
     preReviewScore?: number;
     preReviewReport?: PreReviewReport;

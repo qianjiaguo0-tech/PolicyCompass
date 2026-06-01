@@ -1,0 +1,434 @@
+{
+  "summary": {
+    "total": 30,
+    "active": 30,
+    "structured": 26,
+    "approved": 0,
+    "need_review_or_structure": 9,
+    "duplicate_title_groups": 2
+  },
+  "distribution": {
+    "region": [
+      {
+        "name": "重庆",
+        "count": 26
+      },
+      {
+        "name": "苏州",
+        "count": 3
+      },
+      {
+        "name": "其他",
+        "count": 1
+      }
+    ],
+    "policy_type": [
+      {
+        "name": "资金补贴",
+        "count": 13
+      },
+      {
+        "name": "资质认定",
+        "count": 9
+      },
+      {
+        "name": "项目申报",
+        "count": 5
+      },
+      {
+        "name": "其他",
+        "count": 1
+      },
+      {
+        "name": "场景准入",
+        "count": 1
+      },
+      {
+        "name": "场景开放",
+        "count": 1
+      }
+    ],
+    "support_domain": [
+      {
+        "name": "人才",
+        "count": 8
+      },
+      {
+        "name": "工业",
+        "count": 7
+      },
+      {
+        "name": "其他",
+        "count": 7
+      },
+      {
+        "name": "科技",
+        "count": 3
+      },
+      {
+        "name": "技术",
+        "count": 2
+      },
+      {
+        "name": "人工智能",
+        "count": 1
+      },
+      {
+        "name": "算力",
+        "count": 1
+      },
+      {
+        "name": "生态",
+        "count": 1
+      }
+    ],
+    "applicable_target": [
+      {
+        "name": "企业",
+        "count": 13
+      },
+      {
+        "name": "机构",
+        "count": 7
+      },
+      {
+        "name": "人才",
+        "count": 4
+      },
+      {
+        "name": "科技企业",
+        "count": 3
+      },
+      {
+        "name": "企业,机构",
+        "count": 1
+      },
+      {
+        "name": "公众",
+        "count": 1
+      },
+      {
+        "name": "OPC创业者",
+        "count": 1
+      }
+    ],
+    "review_status": [
+      {
+        "name": "structured",
+        "count": 26
+      },
+      {
+        "name": "unreviewed",
+        "count": 4
+      }
+    ],
+    "status": [
+      {
+        "name": "active",
+        "count": 30
+      }
+    ]
+  },
+  "issue_counts": {
+    "missing_conditions": 2,
+    "missing_materials_required": 5,
+    "not_structured": 4,
+    "weak_original_text": 4
+  },
+  "samples": {
+    "missing_materials_required": [
+      {
+        "id": "pol_0bb75df115bf1e5de24c11a4a716",
+        "title": "2026年留学人员职称申报评定工作",
+        "region": "重庆",
+        "policy_type": "资质认定",
+        "review_status": "structured",
+        "official_url": "http://rlsbj.cq.gov.cn/igixmj/xjgk/202604/tGovMsgBox_1109602.html",
+        "issues": [
+          "missing_conditions",
+          "missing_materials_required"
+        ]
+      },
+      {
+        "id": "pol_876e68183dfd90d264e62b5e56ec",
+        "title": "关于开展2025年度重庆市博士后创新人才支持计划、博士后研究项目特别资助申报工作的通知",
+        "region": "重庆",
+        "policy_type": "项目申报",
+        "review_status": "structured",
+        "official_url": "https://rlsbj.cq.gov.cn/zwxx_182/tzgg/202511/t20251117_15168532.html",
+        "issues": [
+          "missing_materials_required"
+        ]
+      },
+      {
+        "id": "pol_b26702bf246143e91926c5bdd36d",
+        "title": "温馨提示",
+        "region": "重庆",
+        "policy_type": "资金补贴",
+        "review_status": "structured",
+        "official_url": "https://ggfw.rlsbj.cq.gov.cn/onlinehall/nethall/pc/cqzhrs/onlineoffice/MatterAddress?bse001=1522474954062411218",
+        "issues": [
+          "missing_conditions",
+          "missing_materials_required"
+        ]
+      },
+      {
+        "id": "pol_8ed08a4eeadf2710097ba4cc1aa5",
+        "title": "场景服务——我要申领补贴",
+        "region": "重庆",
+        "policy_type": "资金补贴",
+        "review_status": "structured",
+        "official_url": "https://ggfw.rlsbj.cq.gov.cn/onlinehall/nethall/pc/cqzhrs/onlineoffice/CompanyAffairs?id=4&key=1522474954062412023",
+        "issues": [
+          "missing_materials_required"
+        ]
+      },
+      {
+        "id": "pol_e68503e7e5037e255be0d251eee8",
+        "title": "重庆市人力资源和社会保障局行政规范性文件",
+        "region": "重庆",
+        "policy_type": "资质认定",
+        "review_status": "structured",
+        "official_url": "https://rlsbj.cq.gov.cn/zwgk_182/zfxxgkml/zcwj_145360/jfxzgfxwj/202602/t20260212_15435835.html",
+        "issues": [
+          "missing_materials_required"
+        ]
+      }
+    ],
+    "not_structured": [
+      {
+        "id": "p1",
+        "title": "人工智能算力平台专项补贴",
+        "region": "苏州",
+        "policy_type": "资金补贴",
+        "review_status": "unreviewed",
+        "official_url": null,
+        "issues": [
+          "weak_original_text",
+          "not_structured"
+        ]
+      },
+      {
+        "id": "p3",
+        "title": "高新技术企业培育资金",
+        "region": "苏州",
+        "policy_type": "资质认定",
+        "review_status": "unreviewed",
+        "official_url": null,
+        "issues": [
+          "weak_original_text",
+          "not_structured"
+        ]
+      },
+      {
+        "id": "p4",
+        "title": "OPC 开发者生态联合入驻扶持",
+        "region": "苏州",
+        "policy_type": "场景开放",
+        "review_status": "unreviewed",
+        "official_url": null,
+        "issues": [
+          "weak_original_text",
+          "not_structured"
+        ]
+      },
+      {
+        "id": "p2",
+        "title": "企业研发机构与创新平台奖励",
+        "region": "其他",
+        "policy_type": "资质认定",
+        "review_status": "unreviewed",
+        "official_url": null,
+        "issues": [
+          "weak_original_text",
+          "not_structured"
+        ]
+      }
+    ],
+    "weak_original_text": [
+      {
+        "id": "p1",
+        "title": "人工智能算力平台专项补贴",
+        "region": "苏州",
+        "policy_type": "资金补贴",
+        "review_status": "unreviewed",
+        "official_url": null,
+        "issues": [
+          "weak_original_text",
+          "not_structured"
+        ]
+      },
+      {
+        "id": "p3",
+        "title": "高新技术企业培育资金",
+        "region": "苏州",
+        "policy_type": "资质认定",
+        "review_status": "unreviewed",
+        "official_url": null,
+        "issues": [
+          "weak_original_text",
+          "not_structured"
+        ]
+      },
+      {
+        "id": "p4",
+        "title": "OPC 开发者生态联合入驻扶持",
+        "region": "苏州",
+        "policy_type": "场景开放",
+        "review_status": "unreviewed",
+        "official_url": null,
+        "issues": [
+          "weak_original_text",
+          "not_structured"
+        ]
+      },
+      {
+        "id": "p2",
+        "title": "企业研发机构与创新平台奖励",
+        "region": "其他",
+        "policy_type": "资质认定",
+        "review_status": "unreviewed",
+        "official_url": null,
+        "issues": [
+          "weak_original_text",
+          "not_structured"
+        ]
+      }
+    ],
+    "missing_conditions": [
+      {
+        "id": "pol_0bb75df115bf1e5de24c11a4a716",
+        "title": "2026年留学人员职称申报评定工作",
+        "region": "重庆",
+        "policy_type": "资质认定",
+        "review_status": "structured",
+        "official_url": "http://rlsbj.cq.gov.cn/igixmj/xjgk/202604/tGovMsgBox_1109602.html",
+        "issues": [
+          "missing_conditions",
+          "missing_materials_required"
+        ]
+      },
+      {
+        "id": "pol_b26702bf246143e91926c5bdd36d",
+        "title": "温馨提示",
+        "region": "重庆",
+        "policy_type": "资金补贴",
+        "review_status": "structured",
+        "official_url": "https://ggfw.rlsbj.cq.gov.cn/onlinehall/nethall/pc/cqzhrs/onlineoffice/MatterAddress?bse001=1522474954062411218",
+        "issues": [
+          "missing_conditions",
+          "missing_materials_required"
+        ]
+      }
+    ]
+  },
+  "duplicates": [
+    [
+      {
+        "id": "pol_25d156d8c9fb94b0d42ccb88c35d",
+        "title": "[ 索引号 ]",
+        "region": "重庆",
+        "policy_type": "项目申报",
+        "review_status": "structured",
+        "official_url": "https://jjxxw.cq.gov.cn/zwgk_213/zcwj/qtwj/202501/t20250117_14175226.html",
+        "issues": []
+      },
+      {
+        "id": "pol_b210312548d3aa0023e771734ee5",
+        "title": "[ 索引号 ]",
+        "region": "重庆",
+        "policy_type": "资金补贴",
+        "review_status": "structured",
+        "official_url": "https://jjxxw.cq.gov.cn/zwgk_213/zcwj/qtwj/202601/t20260112_15305774.html",
+        "issues": []
+      },
+      {
+        "id": "pol_a4a8d33665bf6652499446bd32ad",
+        "title": "[ 索引号 ]",
+        "region": "重庆",
+        "policy_type": "项目申报",
+        "review_status": "structured",
+        "official_url": "https://jjxxw.cq.gov.cn/zwgk_213/zcwj/qtwj/202602/t20260209_15400187.html",
+        "issues": []
+      },
+      {
+        "id": "pol_570704f8aaa9e80fdf0c53326dbe",
+        "title": "[ 索引号 ]",
+        "region": "重庆",
+        "policy_type": "资金补贴",
+        "review_status": "structured",
+        "official_url": "https://jjxxw.cq.gov.cn/zwgk_213/zcwj/qtwj/202602/t20260209_15399001.html",
+        "issues": []
+      },
+      {
+        "id": "pol_9daccbc919a9a3155c37e30143b5",
+        "title": "[ 索引号 ]",
+        "region": "重庆",
+        "policy_type": "资质认定",
+        "review_status": "structured",
+        "official_url": "https://jjxxw.cq.gov.cn/zwgk_213/zcwj/qtwj/202505/t20250516_14626950.html",
+        "issues": []
+      },
+      {
+        "id": "pol_03077ba823fa550f1c9dd3d15c4b",
+        "title": "[ 索引号 ]",
+        "region": "重庆",
+        "policy_type": "资质认定",
+        "review_status": "structured",
+        "official_url": "https://jjxxw.cq.gov.cn/zwgk_213/zcwj/qtwj/202504/t20250414_14521545.html",
+        "issues": []
+      },
+      {
+        "id": "pol_f0c19316f4ae1b660af4a242247a",
+        "title": "[ 索引号 ]",
+        "region": "重庆",
+        "policy_type": "资金补贴",
+        "review_status": "structured",
+        "official_url": "https://jjxxw.cq.gov.cn/zwgk_213/zcwj/qtwj/202503/t20250305_14374152.html",
+        "issues": []
+      }
+    ],
+    [
+      {
+        "id": "pol_4a41197df264ca3fdd75e04dfa9f",
+        "title": "重庆市人力资源和社会保障局行政规范性文件",
+        "region": "重庆",
+        "policy_type": "资金补贴",
+        "review_status": "structured",
+        "official_url": "https://rlsbj.cq.gov.cn/zwgk_182/zfxxgkml/zcwj_145360/jfxzgfxwj/202510/t20251014_15078112.html",
+        "issues": []
+      },
+      {
+        "id": "pol_c964d9b5d877035ea2f72ea41655",
+        "title": "重庆市人力资源和社会保障局行政规范性文件",
+        "region": "重庆",
+        "policy_type": "资质认定",
+        "review_status": "structured",
+        "official_url": "https://rlsbj.cq.gov.cn/zwgk_182/zfxxgkml/zcwj_145360/jfxzgfxwj/202603/t20260311_15520489.html",
+        "issues": []
+      },
+      {
+        "id": "pol_e68503e7e5037e255be0d251eee8",
+        "title": "重庆市人力资源和社会保障局行政规范性文件",
+        "region": "重庆",
+        "policy_type": "资质认定",
+        "review_status": "structured",
+        "official_url": "https://rlsbj.cq.gov.cn/zwgk_182/zfxxgkml/zcwj_145360/jfxzgfxwj/202602/t20260212_15435835.html",
+        "issues": [
+          "missing_materials_required"
+        ]
+      }
+    ]
+  ],
+  "recommended_restructure_ids": [
+    "pol_0bb75df115bf1e5de24c11a4a716",
+    "pol_876e68183dfd90d264e62b5e56ec",
+    "pol_b26702bf246143e91926c5bdd36d",
+    "pol_8ed08a4eeadf2710097ba4cc1aa5",
+    "pol_e68503e7e5037e255be0d251eee8",
+    "p1",
+    "p3",
+    "p4",
+    "p2"
+  ]
+}

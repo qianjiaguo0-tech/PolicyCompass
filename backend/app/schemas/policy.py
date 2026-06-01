@@ -59,6 +59,8 @@ class PolicyListItem(BaseModel):
     is_favorited: bool = False
     region: str | None = None
     publish_date: date | None = None
+    expiry_date: date | None = None
+    apply_start_date: date | None = None
     apply_end_date: date | None = None
     support_details: dict | None = None
     semantic_score: float | None = None
@@ -77,8 +79,6 @@ class PolicyResponse(PolicyListItem):
     original_text: str | None = None
     interpretation: str | None = None
     effective_date: date | None = None
-    expiry_date: date | None = None
-    apply_start_date: date | None = None
     official_url: str | None = None
     apply_url: str | None = None
     created_at: datetime

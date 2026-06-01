@@ -13,6 +13,13 @@ export interface GrowthNode {
     cost?: string;          // 预估投入描述
     tags?: string[];
     conditions?: string[];  // 申报条件 / 前置要求
+    matchScore?: number | null;
+    relatedPolicyId?: string | null;
+    estimatedAmount?: number | null;
+    completedEvidence?: string[];
+    missingMaterials?: string[];
+    missingAchievements?: string[];
+    actions?: string[];
 }
 
 export interface GrowthConnection {

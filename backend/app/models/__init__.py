@@ -14,6 +14,9 @@ from app.models.park_policy_push import ParkPolicyPush, ParkPolicyPushLog
 from app.models.homepage_stat import HomePageStat
 from app.models.policy_embedding import PolicyEmbedding
 from app.models.collaboration_opportunity import CollaborationOpportunity
+from app.models.enterprise_achievement import EnterpriseAchievement
+from app.models.policy_relationship import PolicyRelationship
+from app.models.knowledge_graph import GraphNode, GraphEdge
 
 __all__ = [
     "User",
@@ -37,4 +40,8 @@ __all__ = [
     "HomePageStat",
     "PolicyEmbedding",
     "CollaborationOpportunity",
+    "EnterpriseAchievement",
+    "PolicyRelationship",
+    "GraphNode",
+    "GraphEdge",
 ]

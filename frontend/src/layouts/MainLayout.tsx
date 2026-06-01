@@ -1,16 +1,18 @@
 import { useEffect } from 'react';
-import { Outlet, useNavigate, useLocation } from 'react-router-dom';
+import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
+    AlertCircle,
+    Bell,
+    Bot,
+    FolderOpen,
     LayoutDashboard,
     Library,
-    Settings,
-    Search,
     LogOut,
-    AlertCircle,
-    FolderOpen,
-    Bell,
-    Network
+    Network,
+    Search,
+    Settings,
 } from 'lucide-react';
+
 import { useAuth } from '../contexts/AuthContext';
 
 export default function MainLayout() {
@@ -18,13 +20,13 @@ export default function MainLayout() {
     const location = useLocation();
     const { logout } = useAuth();
 
-    // Apply dark mode class to html document
     useEffect(() => {
         document.documentElement.classList.remove('dark');
     }, []);
 
     const menuItems = [
         { path: '/dashboard', label: '工作台', icon: LayoutDashboard },
+        { path: '/agent', label: '申报智能体', icon: Bot },
         { path: '/policies', label: '政策广场', icon: Library },
         { path: '/applications', label: '申报中心', icon: FolderOpen },
         { path: '/collaboration', label: '产业协同', icon: Network },
@@ -37,16 +39,16 @@ export default function MainLayout() {
     };
 
     return (
-        <div className="flex h-screen bg-adaptive-panel text-adaptive-text font-sans overflow-hidden">
-            {/* Sidebar */}
-            <aside className="w-64 bg-adaptive-panel border-r border-adaptive-border flex flex-col relative z-20 shadow-2xl">
-                {/* Logo */}
-                <div className="h-16 flex items-center px-4 border-b border-adaptive-border cursor-pointer" onClick={() => navigate('/dashboard')}>
+        <div className="flex h-screen overflow-hidden bg-adaptive-panel font-sans text-adaptive-text">
+            <aside className="relative z-20 flex w-64 flex-col border-r border-adaptive-border bg-adaptive-panel shadow-2xl">
+                <div
+                    className="flex h-16 cursor-pointer items-center border-b border-adaptive-border px-4"
+                    onClick={() => navigate('/dashboard')}
+                >
                     <img src="/logo.svg" alt="政策罗盘 PolicyCompass" className="h-11 w-auto" />
                 </div>
 
-                {/* Navigation */}
-                <nav className="flex-1 py-6 px-3 space-y-1 overflow-y-auto custom-scrollbar">
+                <nav className="custom-scrollbar flex-1 space-y-1 overflow-y-auto px-3 py-6">
                     {menuItems.map((item) => {
                         const Icon = item.icon;
                         const isActive = location.pathname.startsWith(item.path);
@@ -54,72 +56,73 @@ export default function MainLayout() {
                             <button
                                 key={item.path}
                                 onClick={() => navigate(item.path)}
-                                className={`w-full flex items-center px-3 py-2.5 rounded-lg transition-all duration-200 group ${isActive
-                                    ? 'bg-primary-500/10 text-primary-400 font-medium'
-                                    : 'text-adaptive-text-muted hover:bg-adaptive-panel-hover hover:text-adaptive-text'
-                                    }`}
+                                className={`group flex w-full items-center rounded-lg px-3 py-2.5 transition-all duration-200 ${
+                                    isActive
+                                        ? 'bg-primary-500/10 font-medium text-primary-400'
+                                        : 'text-adaptive-text-muted hover:bg-adaptive-panel-hover hover:text-adaptive-text'
+                                }`}
                             >
-                                <Icon className={`w-5 h-5 mr-3 ${isActive ? 'text-primary-400' : 'text-adaptive-text-muted group-hover:text-adaptive-text-muted'}`} />
+                                <Icon
+                                    className={`mr-3 h-5 w-5 ${
+                                        isActive
+                                            ? 'text-primary-400'
+                                            : 'text-adaptive-text-muted group-hover:text-adaptive-text-muted'
+                                    }`}
+                                />
                                 {item.label}
-                                {isActive && (
-                                    <div className="ml-auto w-1 h-4 bg-primary-500 rounded-full" />
-                                )}
+                                {isActive && <div className="ml-auto h-4 w-1 rounded-full bg-primary-500" />}
                             </button>
                         );
                     })}
                 </nav>
 
-                {/* User Info & Settings */}
-                <div className="p-4 border-t border-adaptive-border">
-                    <button className="w-full flex items-center px-3 py-2 rounded-lg text-adaptive-text-muted hover:bg-adaptive-panel-hover hover:text-adaptive-text transition-colors mb-2">
-                        <Settings className="w-5 h-5 mr-3 text-adaptive-text-muted" />
+                <div className="border-t border-adaptive-border p-4">
+                    <button className="mb-2 flex w-full items-center rounded-lg px-3 py-2 text-adaptive-text-muted transition-colors hover:bg-adaptive-panel-hover hover:text-adaptive-text">
+                        <Settings className="mr-3 h-5 w-5 text-adaptive-text-muted" />
                         系统设置
                     </button>
 
-                    <div className="flex items-center px-3 py-2 mt-4 cursor-pointer group">
-                        <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-primary-500 to-secondary-500 p-[2px] mr-3">
-                            <div className="w-full h-full rounded-full bg-adaptive-panel border-2 border-adaptive-border flex items-center justify-center">
+                    <div className="group mt-4 flex cursor-pointer items-center px-3 py-2">
+                        <div className="mr-3 h-8 w-8 rounded-full bg-gradient-to-tr from-primary-500 to-secondary-500 p-[2px]">
+                            <div className="flex h-full w-full items-center justify-center rounded-full border-2 border-adaptive-border bg-adaptive-panel">
                                 <span className="text-xs font-bold text-adaptive-text">OPC</span>
                             </div>
                         </div>
-                        <div className="flex-1 min-w-0">
-                            <p className="text-sm font-medium text-adaptive-text truncate">超级个体测试账户</p>
-                            <p className="text-xs text-adaptive-text-muted truncate">科技人才</p>
+                        <div className="min-w-0 flex-1">
+                            <p className="truncate text-sm font-medium text-adaptive-text">超级个体测试账户</p>
+                            <p className="truncate text-xs text-adaptive-text-muted">科技人才</p>
                         </div>
                         <button
                             onClick={handleLogout}
-                            className="p-1 text-adaptive-text-muted hover:text-red-400 transition-colors"
+                            className="p-1 text-adaptive-text-muted transition-colors hover:text-red-400"
                             title="退出登录"
                         >
-                            <LogOut className="w-4 h-4" />
+                            <LogOut className="h-4 w-4" />
                         </button>
                     </div>
                 </div>
             </aside>
 
-            {/* Main Content Area */}
-            <main className="flex-1 flex flex-col relative min-w-0 bg-adaptive-bg">
-                {/* Header */}
-                <header className="h-16 bg-adaptive-panel/50 backdrop-blur-md border-b border-adaptive-border flex items-center justify-between px-8 sticky top-0 z-10">
-                    <div className="flex items-center w-96 bg-adaptive-panel/50 border border-adaptive-border-light/50 rounded-lg px-3 py-1.5 focus-within:border-primary-500/50 focus-within:ring-1 focus-within:ring-primary-500/50 transition-all">
-                        <Search className="w-4 h-4 text-adaptive-text-muted mr-2" />
+            <main className="relative flex min-w-0 flex-1 flex-col bg-adaptive-bg">
+                <header className="sticky top-0 z-10 flex h-16 items-center justify-between border-b border-adaptive-border bg-adaptive-panel/50 px-8 backdrop-blur-md">
+                    <div className="flex w-96 items-center rounded-lg border border-adaptive-border-light/50 bg-adaptive-panel/50 px-3 py-1.5 transition-all focus-within:border-primary-500/50 focus-within:ring-1 focus-within:ring-primary-500/50">
+                        <Search className="mr-2 h-4 w-4 text-adaptive-text-muted" />
                         <input
                             type="text"
                             placeholder="搜索政策、材料或园区..."
-                            className="w-full bg-transparent border-none focus:outline-none text-sm text-adaptive-text placeholder:text-adaptive-text-muted"
+                            className="w-full border-none bg-transparent text-sm text-adaptive-text placeholder:text-adaptive-text-muted focus:outline-none"
                         />
                     </div>
 
                     <div className="flex items-center gap-4">
-                        <button className="relative p-2 text-adaptive-text-muted hover:text-adaptive-text transition-colors rounded-full hover:bg-adaptive-panel-hover">
-                            <AlertCircle className="w-5 h-5" />
-                            <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-cta-500 rounded-full border border-adaptive-panel"></span>
+                        <button className="relative rounded-full p-2 text-adaptive-text-muted transition-colors hover:bg-adaptive-panel-hover hover:text-adaptive-text">
+                            <AlertCircle className="h-5 w-5" />
+                            <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full border border-adaptive-panel bg-cta-500" />
                         </button>
                     </div>
                 </header>
 
-                {/* Sub-routing outlet for actual pages */}
-                <div className="flex-1 overflow-auto p-8 custom-scrollbar">
+                <div className="custom-scrollbar flex-1 overflow-auto p-8">
                     <Outlet />
                 </div>
             </main>

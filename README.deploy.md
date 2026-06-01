@@ -16,7 +16,7 @@
 - 443 → 8453 (Caddy HTTPS)
 - 3000 → 3002 (前端)
 - 8000 → 8001 (后端)
-- 5432 → 使用阿里云数据库（不占用本地端口）
+- 5432 → PostgreSQL 容器内部端口（不暴露公网）
 
 ## 快速部署
 
@@ -29,11 +29,17 @@
 
 ### 2. 配置数据库
 
-在阿里云 RDS 控制台：
-1. 创建 PostgreSQL 数据库实例
-2. 创建数据库: `policycompass`
-3. 配置白名单，允许服务器 IP 访问
-4. 记录连接信息：主机地址、端口、用户名、密码
+生产部署默认使用 `docker-compose.prod.yml` 中的 PostgreSQL 容器。
+`.env` 里需要配置：
+
+```env
+POSTGRES_DB=policy
+POSTGRES_USER=policy
+POSTGRES_PASSWORD=change-this-postgres-password
+DATABASE_URL=postgresql+asyncpg://policy:change-this-postgres-password@postgres:5432/policy
+```
+
+注意：Docker 部署时数据库地址使用 `postgres`，不要使用 `localhost`。
 
 ### 3. 执行部署
 
@@ -50,7 +56,7 @@ chmod +x deploy.sh
 ```
 
 按提示输入：
-- 数据库 URL: `postgresql+asyncpg://用户名:密码@数据库地址:5432/policycompass`
+- PostgreSQL Password: 可留空自动生成，或自己输入
 - JWT Secret Key: 留空自动生成
 - 通义千问 API Key: 你的 API Key
 - 域名: 留空或输入域名
@@ -203,7 +209,7 @@ docker-compose -f docker-compose.prod.yml ps
 ### 数据库连接失败
 
 1. 检查 `.env` 中的 `DATABASE_URL` 是否正确
-2. 确认阿里云 RDS 白名单已添加服务器 IP
+2. 确认 `.env` 中 `DATABASE_URL` 使用 `@postgres:5432`
 3. 测试数据库连接：
 
 ```bash

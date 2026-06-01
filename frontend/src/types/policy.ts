@@ -17,6 +17,15 @@ export interface Condition {
     passed?: boolean; // for exclusions
     gap?: string | null;
     score?: string; // for bonus
+    evidenceReview?: {
+        status?: 'passed' | 'failed' | string;
+        confidence?: number;
+        evidence?: string[];
+        missing?: string[];
+        reason?: string;
+        material_id?: string;
+        material_name?: string;
+    };
 }
 
 export interface PolicySupport {
@@ -56,8 +65,9 @@ export interface PolicyDetail {
     department: string;
     publishDate: string;
     validUntil: string;
-    status: 'active' | 'expiring' | 'closed';
+    status: 'active' | 'upcoming' | 'expiring' | 'closed';
     matchScore: number;
+    interpretation?: string;
     blockers: Blocker[];
     conditions: {
         required: Condition[];
@@ -79,7 +89,7 @@ export interface MatchPolicy {
     supportDomain?: '算力' | '技术' | '场景' | '人才' | '生态';
     applicableTarget?: '人才' | '科技企业' | '转型企业' | '园区' | 'OPC创业者';
     departmentCategory?: '工信部' | '网信办' | '数据局' | '人社部' | '财政部' | '发改委' | '科技部' | '市监局' | '园区/OPC社区';
-    policyStatus?: '申报中' | '即将开始' | '已截止' | '已失效';
+    policyStatus?: '开放申报' | '即将开始' | '已截止' | '已失效';
     policySource?: '政府发布' | '园区发布';
     region?: '全国' | '深圳' | '苏州' | '北京' | '上海' | '南京' | '杭州' | '其他';
     isOpcPolicy?: boolean;
@@ -93,4 +103,25 @@ export interface MatchPolicy {
     blockers?: Blocker[];
     isOpcExclusive?: boolean;
     semanticScore?: number;
+}
+
+// ==================== RAG 智能匹配 ====================
+
+export interface RagPolicyItem {
+    policyId: string;
+    title: string;
+    agency: string;
+    policyType: string;
+    region: string;
+    matchScore: number;
+    matchReason: string;
+    keyEvidence: string[];
+    gaps: string[];
+    suggestedActions: string[];
+    estimatedAmount: string;
+}
+
+export interface RagMatchResult {
+    policies: RagPolicyItem[];
+    summary: string;
 }

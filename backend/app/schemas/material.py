@@ -18,6 +18,8 @@ class MaterialResponse(BaseModel):
     valid_from: date | None = None
     valid_to: date | None = None
     status: str
+    review_status: str | None = None
+    review_detail: dict | None = None
     created_at: datetime
 
     model_config = {"from_attributes": True}
@@ -28,4 +30,12 @@ class MaterialUploadResponse(BaseModel):
     file_name: str
     category: str
     status: str
+    review_status: str | None = None
     extracted_data: dict | None = None
+
+
+class MaterialReviewStatusResponse(BaseModel):
+    id: str
+    review_status: str
+    review_detail: dict | None = None
+    file_name: str

@@ -37,3 +37,4 @@ class CollaborationOpportunityDetail(CollaborationOpportunityListItem):
     milestones: list[CollaborationMilestone] = []
     riskSuggestions: list[str] = []
     recommendedActions: list[str] = []
+    applicationId: str | None = None

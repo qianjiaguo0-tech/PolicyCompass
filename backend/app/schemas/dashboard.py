@@ -50,6 +50,13 @@ class GrowthNode(BaseModel):
     cost: str | None = None
     tags: list[str] = []
     conditions: list[str] = []
+    matchScore: float | None = None
+    relatedPolicyId: str | None = None
+    estimatedAmount: float | None = None
+    completedEvidence: list[str] = []
+    missingMaterials: list[str] = []
+    missingAchievements: list[str] = []
+    actions: list[str] = []
 
 
 class GrowthConnection(BaseModel):

@@ -44,6 +44,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const savedRole = localStorage.getItem('policy_compass_role') as Role;
         const savedUserRole = localStorage.getItem('policy_compass_user_role') as BackendRole;
         const savedToken = localStorage.getItem('policy_compass_token');
+        const hasValidToken = Boolean(savedToken && savedToken.trim());
+
+        // Prevent half-authenticated state (role exists but token missing/empty),
+        // which would let user enter pages and then hit 401 on every API call.
+        if (!hasValidToken) {
+            localStorage.removeItem('policy_compass_role');
+            localStorage.removeItem('policy_compass_user_role');
+            localStorage.removeItem('policy_compass_token');
+            localStorage.removeItem('policy_compass_user_id');
+            localStorage.removeItem('policy_compass_user_phone');
+            setRole(null);
+            setUserRole(null);
+            setToken(null);
+            return;
+        }
 
         if (savedRole === 'enterprise' || savedRole === 'park') {
             setRole(savedRole);

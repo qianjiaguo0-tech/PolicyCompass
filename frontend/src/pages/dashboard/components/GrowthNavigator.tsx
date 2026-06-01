@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
     CheckCircle2,
     Circle,
@@ -13,7 +14,8 @@ import type { GrowthNode, GrowthConnection, GrowthStage, GrowthSummary } from '.
 import { GrowthService } from '../../../services/growthService';
 
 export default function GrowthNavigator() {
-    const [selectedNodeId, setSelectedNodeId] = useState<string>('5');
+    const navigate = useNavigate();
+    const [selectedNodeId, setSelectedNodeId] = useState<string>('');
     const [stages, setStages] = useState<GrowthStage[]>([]);
     const [nodes, setNodes] = useState<GrowthNode[]>([]);
     const [connections, setConnections] = useState<GrowthConnection[]>([]);
@@ -32,6 +34,12 @@ export default function GrowthNavigator() {
                 setNodes(data.nodes);
                 setConnections(data.connections);
                 setSummary(data.summary);
+                setSelectedNodeId(
+                    data.summary?.nextRecommendationNodeId ||
+                    data.nodes.find((node) => node.status === 'recommended')?.id ||
+                    data.nodes[0]?.id ||
+                    ''
+                );
             } catch (error) {
                 console.error('Failed to fetch growth navigator data', error);
                 setLoadError('成长导航加载失败，请稍后重试。');
@@ -71,6 +79,14 @@ export default function GrowthNavigator() {
     const getCoords = (id: string) => nodes.find(n => n.id === id);
 
     const selectedNode = nodes.find(n => n.id === selectedNodeId);
+    const openSelectedNode = () => {
+        if (!selectedNode) return;
+        if (selectedNode.relatedPolicyId) {
+            navigate(`/policy/${selectedNode.relatedPolicyId}`);
+            return;
+        }
+        navigate('/applications');
+    };
 
     // Calculate total width based on stages
     const totalWidth = stages.reduce((acc, curr) => acc + curr.width, 0);
@@ -231,7 +247,7 @@ export default function GrowthNavigator() {
                             </div>
                             <div className="pt-4 relative z-10">
                                 <span className="text-blue-100 text-sm block mb-2">下一步最优建议</span>
-                                <button onClick={() => setSelectedNodeId(summary?.nextRecommendationNodeId || '5')} className="w-full bg-white text-brand-deep py-2 rounded-lg text-sm font-bold hover:bg-blue-50 transition-colors flex items-center justify-center">
+                                <button onClick={() => setSelectedNodeId(summary?.nextRecommendationNodeId || nodes[0]?.id || '')} className="w-full bg-white text-brand-deep py-2 rounded-lg text-sm font-bold hover:bg-blue-50 transition-colors flex items-center justify-center">
                                     {summary?.nextRecommendation} <ArrowRight className="w-4 h-4 ml-1" />
                                 </button>
                             </div>
@@ -260,8 +276,9 @@ export default function GrowthNavigator() {
                                         </div>
                                         <div className="flex items-center gap-2 shrink-0">
                                             <button
+                                                onClick={openSelectedNode}
                                                 className={`px-4 py-2 rounded-lg font-medium text-sm flex items-center transition-colors ${selectedNode.status === 'locked' || selectedNode.status === 'future'
-                                                    ? 'bg-adaptive-border text-adaptive-text-muted cursor-not-allowed'
+                                                    ? 'bg-adaptive-border text-adaptive-text-muted hover:text-adaptive-text'
                                                     : 'bg-brand-tech text-white hover:bg-brand-tech/90 shadow-sm'
                                                     }`}
                                             >
@@ -279,6 +296,15 @@ export default function GrowthNavigator() {
                                     <div className="p-6 flex-1 overflow-y-auto">
                                         <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
                                             <div>
+                                                {typeof selectedNode.matchScore === 'number' && (
+                                                    <div className="bg-brand-tech/10 p-4 rounded-lg border border-brand-tech/20 mb-4">
+                                                        <h4 className="text-xs font-bold text-brand-tech uppercase mb-1">当前匹配度</h4>
+                                                        <div className="flex items-end gap-2">
+                                                            <span className="text-3xl font-black text-brand-deep">{Math.round(selectedNode.matchScore)}%</span>
+                                                            <span className="text-xs text-adaptive-text-muted pb-1">基于当前企业资料与已上传素材</span>
+                                                        </div>
+                                                    </div>
+                                                )}
                                                 <p className="text-sm text-adaptive-text leading-relaxed mb-6">
                                                     {selectedNode.description}
                                                 </p>
@@ -298,6 +324,58 @@ export default function GrowthNavigator() {
                                                 </div>
                                             </div>
                                             <div>
+                                                {Boolean(selectedNode.completedEvidence?.length) && (
+                                                    <div className="bg-green-50/60 p-5 rounded-lg border border-green-100 mb-4">
+                                                        <h4 className="font-bold text-green-700 mb-3">已具备的资料 / 成果</h4>
+                                                        <ul className="space-y-2">
+                                                            {selectedNode.completedEvidence?.map((item, i) => (
+                                                                <li key={i} className="text-sm text-slate-700 flex items-start">
+                                                                    <CheckCircle2 className="w-4 h-4 text-green-600 mt-0.5 mr-2 shrink-0" />
+                                                                    {item}
+                                                                </li>
+                                                            ))}
+                                                        </ul>
+                                                    </div>
+                                                )}
+                                                {Boolean(selectedNode.missingMaterials?.length) && (
+                                                    <div className="bg-amber-50/70 p-5 rounded-lg border border-amber-100 mb-4">
+                                                        <h4 className="font-bold text-amber-700 mb-3">还差资料</h4>
+                                                        <ul className="space-y-2">
+                                                            {selectedNode.missingMaterials?.map((item, i) => (
+                                                                <li key={i} className="text-sm text-slate-700 flex items-start">
+                                                                    <FileText className="w-4 h-4 text-amber-600 mt-0.5 mr-2 shrink-0" />
+                                                                    {item}
+                                                                </li>
+                                                            ))}
+                                                        </ul>
+                                                    </div>
+                                                )}
+                                                {Boolean(selectedNode.missingAchievements?.length) && (
+                                                    <div className="bg-red-50/60 p-5 rounded-lg border border-red-100 mb-4">
+                                                        <h4 className="font-bold text-red-700 mb-3">还差成果 / 前置条件</h4>
+                                                        <ul className="space-y-2">
+                                                            {selectedNode.missingAchievements?.map((item, i) => (
+                                                                <li key={i} className="text-sm text-slate-700 flex items-start">
+                                                                    <Lock className="w-4 h-4 text-red-500 mt-0.5 mr-2 shrink-0" />
+                                                                    {item}
+                                                                </li>
+                                                            ))}
+                                                        </ul>
+                                                    </div>
+                                                )}
+                                                {Boolean(selectedNode.actions?.length) && (
+                                                    <div className="bg-blue-50/60 p-5 rounded-lg border border-blue-100 mb-4">
+                                                        <h4 className="font-bold text-brand-deep mb-3">下一步动作</h4>
+                                                        <ul className="space-y-2">
+                                                            {selectedNode.actions?.map((item, i) => (
+                                                                <li key={i} className="text-sm text-slate-700 flex items-start">
+                                                                    <ArrowRight className="w-4 h-4 text-brand-tech mt-0.5 mr-2 shrink-0" />
+                                                                    {item}
+                                                                </li>
+                                                            ))}
+                                                        </ul>
+                                                    </div>
+                                                )}
                                                 {selectedNode.conditions && (
                                                     <div className="bg-adaptive-bg/50 p-5 rounded-lg border border-adaptive-border-light h-full">
                                                         <h4 className="font-bold text-adaptive-text mb-4">申报条件 / 前置要求</h4>

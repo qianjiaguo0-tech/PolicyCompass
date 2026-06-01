@@ -1,6 +1,13 @@
 export type CollaborationTab = 'opportunities' | 'needs' | 'records';
 export type MatchLevel = 'strong' | 'normal';
-export type CollabStatus = 'pending_response' | 'needs_info' | 'connected';
+export type CollabStatus =
+    | 'suggested'
+    | 'invited'
+    | 'received'
+    | 'connected'
+    | 'rejected'
+    | 'pending_response'
+    | 'needs_info';
 
 export interface CollabOpportunity {
     id: string;
@@ -36,5 +43,6 @@ export interface CollabOpportunityDetail extends CollabOpportunity {
     milestones: CollaborationMilestone[];
     riskSuggestions: string[];
     recommendedActions: string[];
+    applicationId?: string | null;
     updatedAt: string;
 }

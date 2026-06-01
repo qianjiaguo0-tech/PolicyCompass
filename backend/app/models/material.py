@@ -30,5 +30,8 @@ class Material(Base):
     valid_to: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     status: Mapped[str] = mapped_column(String(10), default="active")
 
+    review_status: Mapped[Optional[str]] = mapped_column(String(20), nullable=True, index=True)
+    review_detail: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())

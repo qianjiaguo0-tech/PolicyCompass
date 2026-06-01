@@ -6,16 +6,18 @@ from app.api.v1 import (
     chat,
     collaboration,
     dashboard,
+    diagnostics,
     enterprises,
     insights,
+    knowledge_graph,
     matching,
     materials,
     messages,
     parks,
     policies,
+    stats,
     talents,
     users,
-    stats,
 )
 
 api_router = APIRouter(prefix="/api/v1")
@@ -31,7 +33,9 @@ api_router.include_router(materials.router, prefix="/materials", tags=["素材�
 api_router.include_router(applications.router, prefix="/applications", tags=["申报"])
 api_router.include_router(collaboration.router, prefix="/collaboration", tags=["产业协同"])
 api_router.include_router(insights.router, prefix="/insights", tags=["产业洞察"])
-api_router.include_router(chat.router, prefix="/chat", tags=["AI对话"])
+api_router.include_router(chat.router, prefix="/chat", tags=["申报智能体"])
 api_router.include_router(messages.router, prefix="/messages", tags=["消息中心"])
 api_router.include_router(stats.router, prefix="/stats", tags=["实时大屏"])
 api_router.include_router(dashboard.router, prefix="/dashboard", tags=["工作台"])
+api_router.include_router(knowledge_graph.router, prefix="/kg", tags=["知识图谱"])
+api_router.include_router(diagnostics.router, prefix="/diagnostics", tags=["项目验收"])

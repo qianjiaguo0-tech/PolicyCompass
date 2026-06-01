@@ -1,6 +1,21 @@
 version: "3.3"
 
 services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-policy}
+      POSTGRES_USER: ${POSTGRES_USER:-policy}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-policy_password_change_me}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-policy} -d ${POSTGRES_DB:-policy}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   backend:
     build:
       context: .
@@ -10,6 +25,8 @@ services:
       - "8001:8000"
     volumes:
       - uploads:/app/uploads
+    depends_on:
+      - postgres
     restart: unless-stopped
     healthcheck:
       test:
@@ -50,6 +67,7 @@ services:
       - DOMAIN=${DOMAIN:-localhost}
 
 volumes:
+  postgres_data:
   uploads:
   caddy_data:
   caddy_config:

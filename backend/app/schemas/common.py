@@ -11,6 +11,11 @@ class ResponseModel(BaseModel, Generic[T]):
     message: str = ""
 
 
+class AnyResponseModel(ResponseModel[dict]):
+    """ResponseModel with untyped data dict — use when response_model isn't parameterized."""
+    pass
+
+
 class PaginatedData(BaseModel, Generic[T]):
     total: int
     page: int

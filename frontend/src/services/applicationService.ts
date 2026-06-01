@@ -1,4 +1,4 @@
-import type { ApplicationRecord, MaterialItem, MaterialPackage, MaterialAlert, MaterialDetailData } from '../types/application';
+import type { ApplicationRecord, MaterialItem, MaterialPackage, MaterialAlert, MaterialDetailData, MaterialReviewStatusData, AchievementItem } from '../types/application';
 import { apiClient } from './apiClient';
 
 interface ApiResponse<T> {
@@ -46,7 +46,18 @@ interface MaterialApi {
     valid_to?: string | null;
     status?: string | null;
     ocr_content?: string | null;
-    extracted_data?: Record<string, string> | null;
+    extracted_data?: Record<string, unknown> | null;
+    review_status?: string | null;
+    review_detail?: Record<string, unknown> | null;
+}
+
+interface EnterpriseApi {
+    id: string;
+}
+
+export interface GeneratedApplicationSummary {
+    id: string;
+    status: string;
 }
 
 const MOCK_POLICY_META: Record<string, { title: string; agency: string; amount: string }> = {
@@ -157,7 +168,9 @@ const mapApplicationApi = (row: ApplicationApi): ApplicationRecord => {
         id: row.id,
         policyTitle: row.policy_title || mockMeta?.title || `政策 ${row.id}`,
         agency: row.policy_agency || mockMeta?.agency || '-',
-        amount: row.estimated_amount_text || row.policy_amount || mockMeta?.amount || toWan(row.grant_amount, null),
+        amount: row.policy_amount || row.estimated_amount_text || mockMeta?.amount || toWan(row.grant_amount, null),
+        estimatedAmountText: row.estimated_amount_text || undefined,
+        estimatedAmountConfidence: row.estimated_amount_confidence ?? undefined,
         status: mappedStatus,
         materialGenerateTime: row.created_at ? row.created_at.slice(0, 10) : '-',
         preReviewTime: mappedPreReviewTime || (row.created_at ? row.created_at.slice(0, 10) : undefined),
@@ -221,6 +234,8 @@ const mapMaterialApi = (row: MaterialApi): MaterialItem => ({
     fileSize: row.file_size || undefined,
     ocrContent: row.ocr_content || undefined,
     extractedData: row.extracted_data || undefined,
+    reviewStatus: (row.review_status as MaterialItem['reviewStatus']) || undefined,
+    reviewDetail: row.review_detail || undefined,
 });
 
 const mapChecklistFromPackage = (pkg?: Record<string, unknown> | null): MaterialDetailData['checklist'] => {
@@ -233,6 +248,17 @@ const mapChecklistFromPackage = (pkg?: Record<string, unknown> | null): Material
             source: r.source ? String(r.source) : undefined,
             note: r.note ? String(r.note) : undefined,
         }));
+};
+
+const mapGeneratedDocumentsFromPackage = (pkg?: Record<string, unknown> | null): MaterialDetailData['generatedDocuments'] => {
+    const rows = (pkg?.generated_documents as unknown[]) || [];
+    return rows
+        .map((r) => r as Record<string, unknown>)
+        .map((r, idx) => ({
+            name: String(r.name || `申报材料${idx + 1}`),
+            content: String(r.content || ''),
+        }))
+        .filter((doc) => doc.content.trim().length > 0);
 };
 
 const mapPreReviewReport = (v?: Record<string, unknown> | null) => {
@@ -258,9 +284,115 @@ export const ApplicationService = {
         return (response.data.data || []).map(mapApplicationApi);
     },
 
+    getGeneratedApplicationForPolicy: async (policyId: string): Promise<GeneratedApplicationSummary | null> => {
+        const response = await apiClient.get<ApiResponse<ApplicationApi[]>>('/api/v1/applications');
+        const app = (response.data.data || []).find((row) => {
+            const pkg = row.material_package;
+            return row.policy_id === policyId && !!pkg && Object.keys(pkg).length > 0;
+        });
+        return app ? { id: app.id, status: app.status } : null;
+    },
+
     getMaterials: async (): Promise<MaterialItem[]> => {
         const response = await apiClient.get<ApiResponse<MaterialApi[]>>('/api/v1/materials');
         return (response.data.data || []).map(mapMaterialApi);
+    },
+
+    uploadProjectMaterial: async (file: File): Promise<MaterialItem> => {
+        const enterpriseRes = await apiClient.get<ApiResponse<EnterpriseApi>>('/api/v1/enterprises/mine');
+        const enterpriseId = enterpriseRes.data.data?.id;
+        if (!enterpriseId) {
+            throw new Error('企业画像不存在，无法上传素材');
+        }
+
+        const form = new FormData();
+        form.append('file', file);
+        const response = await apiClient.post<ApiResponse<MaterialApi>>('/api/v1/materials/upload', form, {
+            params: {
+                entity_id: enterpriseId,
+                entity_type: 'enterprise',
+                category: 'project',
+            },
+            headers: {
+                'Content-Type': 'multipart/form-data',
+            },
+        });
+        return mapMaterialApi(response.data.data);
+    },
+
+    uploadPolicyEvidenceMaterial: async (
+        file: File,
+        policyId: string,
+        requirementText: string,
+        conditionIndex: number,
+    ): Promise<MaterialItem> => {
+        const enterpriseRes = await apiClient.get<ApiResponse<EnterpriseApi>>('/api/v1/enterprises/mine');
+        const enterpriseId = enterpriseRes.data.data?.id;
+        if (!enterpriseId) {
+            throw new Error('企业画像不存在，无法上传佐证材料');
+        }
+
+        const form = new FormData();
+        form.append('file', file);
+        const response = await apiClient.post<ApiResponse<MaterialApi>>('/api/v1/materials/upload', form, {
+            params: {
+                entity_id: enterpriseId,
+                entity_type: 'enterprise',
+                category: 'project',
+                policy_id: policyId,
+                requirement_text: requirementText,
+                condition_index: conditionIndex,
+            },
+            headers: {
+                'Content-Type': 'multipart/form-data',
+            },
+        });
+        return mapMaterialApi(response.data.data);
+    },
+
+    exportDocx: async (applicationId: string): Promise<void> => {
+        const response = await apiClient.get(`/api/v1/applications/${applicationId}/export-docx`, {
+            responseType: 'blob',
+        });
+        const blob = response.data as Blob;
+        const disposition = (response.headers as Record<string, string>)?.['content-disposition'] || '';
+        const match = disposition.match(/filename\*=UTF-8''(.+)/);
+        const filename = match ? decodeURIComponent(match[1]) : '申报材料包.docx';
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        window.URL.revokeObjectURL(url);
+    },
+
+    deleteMaterial: async (materialId: string): Promise<void> => {
+        await apiClient.delete(`/api/v1/materials/${materialId}`);
+    },
+
+    getMaterialReviewStatus: async (materialId: string): Promise<MaterialReviewStatusData> => {
+        const response = await apiClient.get<ApiResponse<MaterialReviewStatusData>>(`/api/v1/materials/${materialId}/review-status`);
+        return response.data.data;
+    },
+
+    reReviewMaterial: async (
+        materialId: string,
+        policyId: string,
+        requirementText: string,
+        conditionIndex: number,
+    ): Promise<MaterialItem> => {
+        const form = new FormData();
+        form.append('file', new Blob([]));
+        const response = await apiClient.post<ApiResponse<MaterialApi>>(`/api/v1/materials/${materialId}/re-review`, form, {
+            params: {
+                policy_id: policyId,
+                requirement_text: requirementText,
+                condition_index: conditionIndex,
+            },
+        });
+        return mapMaterialApi(response.data.data);
     },
 
     getPackages: async (): Promise<MaterialPackage[]> => {
@@ -334,6 +466,7 @@ export const ApplicationService = {
             agency: app.policy_agency || (app.policy_id ? MOCK_POLICY_META[app.policy_id]?.agency : undefined) || '-',
             completeness,
             checklist,
+            generatedDocuments: mapGeneratedDocumentsFromPackage(app.material_package),
             smartSuggestions: app.policy_id === 'mock_policy_llm_support' && appSuffix === 'app5'
                 ? [
                     '先补齐红色缺失项，再处理黄色预警项，重新发起 AI 预审。',
@@ -386,5 +519,24 @@ export const ApplicationService = {
             reject_reason: payload.rejectReason || undefined,
             grant_amount: Number.isFinite(parsedGrant) ? parsedGrant : undefined,
         });
+    },
+
+    getAchievements: async (): Promise<AchievementItem[]> => {
+        const response = await apiClient.get<ApiResponse<AchievementItem[]>>('/api/v1/enterprises/me/achievements');
+        return response.data.data || [];
+    },
+
+    generateApplicationMaterial: async (policyId: string): Promise<ApplicationApi> => {
+        const enterpriseRes = await apiClient.get<ApiResponse<EnterpriseApi>>('/api/v1/enterprises/mine');
+        const enterpriseId = enterpriseRes.data.data?.id;
+        if (!enterpriseId) {
+            throw new Error('未找到当前企业画像，请先完善企业资料');
+        }
+        const response = await apiClient.post<ApiResponse<ApplicationApi>>('/api/v1/applications/generate-material', {
+            policy_id: policyId,
+            entity_id: enterpriseId,
+            entity_type: 'enterprise',
+        }, { timeout: 240000 });
+        return response.data.data;
     },
 };

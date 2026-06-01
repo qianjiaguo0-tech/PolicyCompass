@@ -9,6 +9,12 @@ class ApplicationCreate(BaseModel):
     policy_id: str
 
 
+class ApplicationMaterialGenerateRequest(BaseModel):
+    entity_id: str
+    entity_type: str = "enterprise"
+    policy_id: str
+
+
 class ApplicationResponse(BaseModel):
     id: str
     user_id: str

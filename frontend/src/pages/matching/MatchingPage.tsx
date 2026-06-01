@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
     Target,
@@ -7,10 +7,11 @@ import {
     Users,
     Tag,
     Star,
+    GitBranch,
 } from 'lucide-react';
 
 import { PolicyService } from '../../services/policyService';
-import type { MatchPolicy } from '../../types/policy';
+import type { MatchPolicy, RagMatchResult } from '../../types/policy';
 
 type FilterValue = '全部' | string;
 type ScoreTheme = {
@@ -32,7 +33,7 @@ const filterConfig = {
     supportDomain: ['全部', '算力', '技术', '场景', '人才', '生态'],
     applicableTarget: ['全部', '人才', '科技企业', '转型企业', '园区', 'OPC创业者'],
     departmentCategory: ['全部', '工信部', '网信办', '数据局', '人社部', '财政部', '发改委', '科技部', '市监局', '园区/OPC社区'],
-    policyStatus: ['全部', '申报中', '即将开始', '已截止', '已失效'],
+    policyStatus: ['全部', '开放申报', '即将开始', '已截止', '已失效'],
     policySource: ['全部', '政府发布', '园区发布'],
     opcRelated: ['全部', '仅OPC政策'],
     region: ['全部', '全国', '深圳', '苏州', '北京', '上海', '南京', '杭州', '其他'],
@@ -41,9 +42,14 @@ const filterConfig = {
 export default function MatchingPage() {
     const navigate = useNavigate();
     const [activeTab, setActiveTab] = useState<'all' | '100' | 'opc'>('all');
-    const [searchMode, setSearchMode] = useState<'keyword' | 'semantic'>('keyword');
+    const [searchMode, setSearchMode] = useState<'keyword' | 'semantic' | 'rag'>('keyword');
     const [searchText, setSearchText] = useState('');
     const [policiesData, setPoliciesData] = useState<MatchPolicy[]>([]);
+    const [ragResult, setRagResult] = useState<RagMatchResult | null>(null);
+    const [ragLoading, setRagLoading] = useState(false);
+    const [ragDescription, setRagDescription] = useState('');
+    const [ragError, setRagError] = useState<string | null>(null);
+    const ragResultRef = useRef<HTMLDivElement | null>(null);
     const [semanticRequestStatus, setSemanticRequestStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
     const [semanticApiCount, setSemanticApiCount] = useState<number>(0);
     const [semanticErrorDetail, setSemanticErrorDetail] = useState<string | null>(null);
@@ -79,7 +85,7 @@ export default function MatchingPage() {
                     setSemanticRequestStatus('loading');
                     setSemanticErrorDetail(null);
                     const mapPolicyStatus = (v: string): string | undefined => {
-                        if (v === '申报中') return 'active';
+                        if (v === '开放申报') return 'active';
                         if (v === '已截止') return 'closed';
                         if (v === '已失效') return 'expired';
                         return undefined;
@@ -108,11 +114,16 @@ export default function MatchingPage() {
                         setSemanticApiCount(data.length);
                         setSemanticRequestStatus('success');
                     }
+                } else if (searchMode === 'rag') {
+                    // RAG mode: don't load default list, user triggers match manually
+                    setSemanticRequestStatus('idle');
                 } else {
                     setSemanticRequestStatus('idle');
                     setSemanticApiCount(0);
                     setSemanticErrorDetail(null);
-                    const data = await PolicyService.getMatchedPolicies();
+                    const data = await PolicyService.getMatchedPolicies((updated) => {
+                        if (!cancelled) setPoliciesData(updated);
+                    });
                     if (!cancelled) setPoliciesData(data);
                 }
             } catch (error) {
@@ -155,6 +166,7 @@ export default function MatchingPage() {
             }
             if (activeTab === '100' && p.matchScore !== 100) return false;
             if (activeTab === 'opc' && !p.isOpcExclusive) return false;
+            if (filters.policyStatus !== '全部' && p.policyStatus !== filters.policyStatus) return false;
 
             if (searchMode !== 'semantic') {
                 if (filters.policyLevel !== '全部' && p.policyLevel !== filters.policyLevel) return false;
@@ -162,7 +174,6 @@ export default function MatchingPage() {
                 if (filters.supportDomain !== '全部' && p.supportDomain !== filters.supportDomain) return false;
                 if (filters.applicableTarget !== '全部' && p.applicableTarget !== filters.applicableTarget) return false;
                 if (filters.departmentCategory !== '全部' && p.departmentCategory !== filters.departmentCategory) return false;
-                if (filters.policyStatus !== '全部' && p.policyStatus !== filters.policyStatus) return false;
                 if (filters.policySource !== '全部' && p.policySource !== filters.policySource) return false;
                 if (filters.region !== '全部' && p.region !== filters.region) return false;
                 if (filters.opcRelated === '仅OPC政策' && !p.isOpcPolicy) return false;
@@ -280,10 +291,137 @@ export default function MatchingPage() {
                     >
                         语义搜索
                     </button>
+                    <button
+                        onClick={() => setSearchMode('rag')}
+                        className={`px-3 py-2 text-xs font-semibold transition-colors ${searchMode === 'rag' ? 'bg-indigo-600 text-white' : 'bg-white text-slate-600 hover:bg-slate-50'}`}
+                    >
+                        智能匹配
+                    </button>
                 </div>
             </div>
 
+            {/* RAG description box */}
+            {searchMode === 'rag' && (
+                <div className="bg-gradient-to-r from-indigo-50 to-purple-50 border border-indigo-200 rounded-xl p-5 space-y-4">
+                    <div className="flex items-center gap-2">
+                        <Target className="w-5 h-5 text-indigo-600" />
+                        <span className="font-bold text-indigo-900">AI 智能政策匹配</span>
+                        <span className="text-xs text-indigo-500">描述你的企业情况，AI 自动匹配最合适的政策</span>
+                    </div>
+                    <textarea
+                        value={ragDescription}
+                        onChange={(e) => setRagDescription(e.target.value)}
+                        placeholder="例如：我们是一家深圳的科技企业，主做智能网联汽车L3自动驾驶，去年营收5000万，有20人研发团队，已经拿到高新技术企业认定，想找资金补贴类政策..."
+                        className="w-full h-28 p-4 rounded-xl border border-indigo-200 bg-white text-sm text-slate-700 placeholder:text-slate-400 outline-none focus:ring-2 focus:ring-indigo-300 resize-none"
+                    />
+                    <button
+                        onClick={async () => {
+                            if (!ragDescription.trim() || ragLoading) return;
+                            setRagLoading(true);
+                            setRagResult(null);
+                            setRagError(null);
+                            try {
+                                const result = await PolicyService.ragMatchPolicies(ragDescription.trim(), 5);
+                                setRagResult(result);
+                                setTimeout(() => {
+                                    ragResultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                                }, 100);
+                            } catch (e: any) {
+                                const msg = e?.response?.data?.detail || e?.message || '未知错误';
+                                console.error('RAG match failed:', e);
+                                setRagError(msg);
+                            } finally {
+                                setRagLoading(false);
+                            }
+                        }}
+                        disabled={!ragDescription.trim() || ragLoading}
+                        className="flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-bold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                    >
+                        <Search className="w-4 h-4" />
+                        {ragLoading ? 'AI 正在分析政策库...' : '开始智能匹配'}
+                    </button>
+                    {ragError && (
+                        <div className="bg-red-50 border border-red-200 rounded-lg p-3 text-sm text-red-700">{ragError}</div>
+                    )}
+
+                    {/* RAG results */}
+                    {ragResult && (
+                        <div ref={ragResultRef} className="space-y-4 mt-4">
+                            <div className="bg-white border border-indigo-100 rounded-xl p-4">
+                                <p className="text-sm text-slate-700">{ragResult.summary}</p>
+                            </div>
+                            {ragResult.policies.map((item, idx) => (
+                                <div
+                                    key={item.policyId}
+                                    className="bg-white rounded-xl border border-indigo-100 p-5 hover:shadow-md transition-shadow cursor-pointer"
+                                    onClick={() => navigate(`/policy/${item.policyId}`)}
+                                >
+                                    <div className="flex items-start justify-between gap-4 mb-3">
+                                        <div className="flex-1">
+                                            <div className="flex items-center gap-2 mb-1">
+                                                <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-indigo-100 text-indigo-700">
+                                                    #{idx + 1} 推荐
+                                                </span>
+                                                <span className="text-xs text-slate-400">{item.agency}</span>
+                                            </div>
+                                            <h3 className="text-base font-bold text-slate-800">{item.title}</h3>
+                                            <div className="flex items-center gap-3 mt-1.5 text-xs text-slate-500">
+                                                <span>{item.policyType}</span>
+                                                <span>·</span>
+                                                <span>{item.region}</span>
+                                            </div>
+                                        </div>
+                                        <div className="shrink-0 text-center">
+                                            <div className="text-2xl font-black text-indigo-600">{Math.round(item.matchScore)}</div>
+                                            <div className="text-[10px] text-slate-400">匹配分</div>
+                                        </div>
+                                    </div>
+
+                                    <p className="text-sm text-slate-600 mb-3">{item.matchReason}</p>
+
+                                    {item.keyEvidence.length > 0 && (
+                                        <div className="mb-2">
+                                            <span className="text-[10px] text-slate-400 font-medium">关键证据</span>
+                                            <div className="flex flex-wrap gap-1.5 mt-1">
+                                                {item.keyEvidence.map((e, i) => (
+                                                    <span key={i} className="text-[11px] bg-green-50 text-green-700 px-2 py-0.5 rounded-full">{e}</span>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    )}
+
+                                    {item.gaps.length > 0 && (
+                                        <div className="mb-2">
+                                            <span className="text-[10px] text-slate-400 font-medium">待补齐</span>
+                                            <div className="flex flex-wrap gap-1.5 mt-1">
+                                                {item.gaps.map((g, i) => (
+                                                    <span key={i} className="text-[11px] bg-red-50 text-red-600 px-2 py-0.5 rounded-full">{g}</span>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    )}
+
+                                    <div className="flex items-center gap-2 mt-3 pt-3 border-t border-slate-100">
+                                        <span className="text-[10px] text-slate-400">预计金额：</span>
+                                        <span className="text-xs font-bold text-slate-700">{item.estimatedAmount}</span>
+                                        {item.suggestedActions.length > 0 && (
+                                            <span className="text-[11px] text-indigo-600 ml-auto">
+                                                建议：{item.suggestedActions[0]}
+                                            </span>
+                                        )}
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+                </div>
+            )}
+
             <div className="bg-indigo-50/60 border border-indigo-100 rounded-xl px-4 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+                <button onClick={() => navigate('/policies/graph')} className="flex items-center gap-1 text-indigo-600 hover:text-indigo-800 font-semibold">
+                    <GitBranch className="w-3.5 h-3.5" /> 知识图谱
+                </button>
+                <span className="text-slate-400">|</span>
                 <span className="font-semibold text-slate-600">共 <span className="text-slate-900">{filteredPolicies.length}</span> 条</span>
                 <span className="text-slate-400">|</span>
                 <span className="font-semibold text-slate-600">收藏 <span className="text-emerald-700">{policiesData.filter((p) => p.isFavorited).length}</span> 条</span>

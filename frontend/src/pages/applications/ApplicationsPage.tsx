@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
     FileText,
@@ -37,6 +37,7 @@ import type {
     MaterialItem,
     MaterialPackage,
     MaterialAlert,
+    AchievementItem,
     ChecklistItem,
 } from '../../types/application';
 import { ApplicationService } from '../../services/applicationService';
@@ -99,6 +100,13 @@ function getStepIndex(status: AppStatus): number {
     return map[status] ?? 0;
 }
 
+function formatEstimateConfidence(confidence?: number): string | null {
+    if (typeof confidence !== 'number' || Number.isNaN(confidence)) return null;
+    const normalized = confidence <= 1 ? confidence * 100 : confidence;
+    const bounded = Math.min(100, Math.max(0, normalized));
+    return `${Math.round(bounded)}%`;
+}
+
 // ==================== 组件 ====================
 
 export default function ApplicationsPage() {
@@ -111,7 +119,10 @@ export default function ApplicationsPage() {
     const [materialsData, setMaterialsData] = useState<MaterialItem[]>([]);
     const [packagesData, setPackagesData] = useState<MaterialPackage[]>([]);
     const [materialAlerts, setMaterialAlerts] = useState<MaterialAlert[]>([]);
+    const [achievements, setAchievements] = useState<AchievementItem[]>([]);
     const [isLoading, setIsLoading] = useState(true);
+    const [isUploadingMaterial, setIsUploadingMaterial] = useState(false);
+    const fileInputRef = useRef<HTMLInputElement | null>(null);
 
     // Modal state
     const [feedbackModalOpen, setFeedbackModalOpen] = useState(false);
@@ -126,16 +137,18 @@ export default function ApplicationsPage() {
         const fetchData = async () => {
             setIsLoading(true);
             try {
-                const [apps, mats, pkgs, alerts] = await Promise.all([
+                const [apps, mats, pkgs, alerts, achvs] = await Promise.all([
                     ApplicationService.getApplications(),
                     ApplicationService.getMaterials(),
                     ApplicationService.getPackages(),
                     ApplicationService.getMaterialAlerts(),
+                    ApplicationService.getAchievements().catch(() => [] as AchievementItem[]),
                 ]);
                 setApplicationsData(apps);
                 setMaterialsData(mats);
                 setPackagesData(pkgs);
                 setMaterialAlerts(alerts);
+                setAchievements(achvs);
             } catch (error) {
                 console.error("Failed to fetch applications data", error);
             } finally {
@@ -144,6 +157,46 @@ export default function ApplicationsPage() {
         };
         fetchData();
     }, []);
+
+    const refreshMaterialData = async () => {
+        const [mats, alerts] = await Promise.all([
+            ApplicationService.getMaterials(),
+            ApplicationService.getMaterialAlerts(),
+        ]);
+        setMaterialsData(mats);
+        setMaterialAlerts(alerts);
+    };
+
+    const handleUploadProjectMaterial = async (file?: File) => {
+        if (!file) return;
+        setIsUploadingMaterial(true);
+        try {
+            await ApplicationService.uploadProjectMaterial(file);
+            await refreshMaterialData();
+            setActiveTab('materials');
+        } catch (error) {
+            console.error('Failed to upload material', error);
+            alert('上传失败，请确认已登录企业账号并重试');
+        } finally {
+            setIsUploadingMaterial(false);
+            if (fileInputRef.current) fileInputRef.current.value = '';
+        }
+    };
+
+    const handleDeleteMaterial = async (materialId: string, materialName: string) => {
+        const confirmed = window.confirm(`确认删除素材“${materialName}”吗？此操作不可恢复。`);
+        if (!confirmed) return;
+        try {
+            await ApplicationService.deleteMaterial(materialId);
+            await refreshMaterialData();
+            if (expandedMaterialId === materialId) {
+                setExpandedMaterialId(null);
+            }
+        } catch (error) {
+            console.error('Failed to delete material', error);
+            alert('删除失败，请稍后重试');
+        }
+    };
 
     const filteredMaterials = materialFilter === 'all'
         ? materialsData
@@ -235,6 +288,30 @@ export default function ApplicationsPage() {
                                 ))}
                             </div>
 
+                            {/* Achievements summary */}
+                            {achievements.length > 0 && (
+                                <div className="bg-gradient-to-r from-emerald-50 to-teal-50 border border-emerald-200 rounded-xl p-4">
+                                    <div className="flex items-center gap-2 mb-3">
+                                        <Award className="w-4 h-4 text-emerald-600" />
+                                        <span className="text-sm font-bold text-emerald-800">企业成果库</span>
+                                        <span className="text-xs text-emerald-600 bg-emerald-100 px-2 py-0.5 rounded-full font-semibold">{achievements.length} 项</span>
+                                    </div>
+                                    <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                                        {achievements.slice(0, 4).map(a => (
+                                            <div key={a.id} className="bg-white rounded-lg border border-emerald-100 p-3">
+                                                <div className="text-xs font-bold text-slate-700 truncate">{a.title}</div>
+                                                <div className="flex items-center gap-2 mt-1">
+                                                    <span className="text-[10px] text-slate-400">{a.achievementType === 'funding' ? '资金补贴' : a.achievementType === 'certification' ? '资质认定' : a.achievementType === 'filing' ? '备案完成' : '其他成果'}</span>
+                                                    {a.grantAmount ? (
+                                                        <span className="text-xs font-bold text-emerald-600">{a.grantAmount} 万</span>
+                                                    ) : null}
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+
                             {/* Platform notice */}
                             <div className="flex items-start gap-3 bg-blue-50 border border-blue-200 rounded-xl p-4">
                                 <Info className="w-4 h-4 text-blue-500 mt-0.5 shrink-0" />
@@ -270,6 +347,16 @@ export default function ApplicationsPage() {
                                                 <div className="shrink-0 text-right">
                                                     <div className="text-[11px] text-slate-400 font-medium">预估扶持额</div>
                                                     <div className="text-xl font-black text-slate-800">{app.amount}</div>
+                                                    {app.estimatedAmountText && app.estimatedAmountText !== app.amount && (
+                                                        <div className="text-[11px] text-slate-500 mt-1">
+                                                            AI 估算：{app.estimatedAmountText}
+                                                            {formatEstimateConfidence(app.estimatedAmountConfidence) && (
+                                                                <span className="text-slate-400">
+                                                                    {' '}· 置信度 {formatEstimateConfidence(app.estimatedAmountConfidence)}
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                    )}
                                                 </div>
                                             </div>
 
@@ -424,9 +511,21 @@ export default function ApplicationsPage() {
                                         <div className="text-2xl font-black" style={{ color: '#3182ce' }}>75%</div>
                                         <div className="text-[11px] text-slate-400">良好</div>
                                     </div>
-                                    <button className="flex items-center gap-1.5 px-4 py-2 rounded-lg font-semibold text-sm shadow-sm transition-colors bg-blue-600 text-white hover:bg-blue-700">
+                                    <input
+                                        ref={fileInputRef}
+                                        type="file"
+                                        className="hidden"
+                                        onChange={(event) => {
+                                            void handleUploadProjectMaterial(event.target.files?.[0]);
+                                        }}
+                                    />
+                                    <button
+                                        onClick={() => fileInputRef.current?.click()}
+                                        disabled={isUploadingMaterial}
+                                        className="flex items-center gap-1.5 px-4 py-2 rounded-lg font-semibold text-sm shadow-sm transition-colors bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-60 disabled:cursor-not-allowed"
+                                    >
                                         <Upload className="w-4 h-4" />
-                                        上传素材
+                                        {isUploadingMaterial ? '上传中' : '上传素材'}
                                     </button>
                                 </div>
                             </div>
@@ -493,7 +592,21 @@ export default function ApplicationsPage() {
                                                     <CatIcon className="w-5 h-5" style={{ color: cat.color }} />
                                                 </div>
                                                 <div className="flex-1 min-w-0">
-                                                    <div className="text-sm font-bold text-slate-800 truncate">{mat.name}</div>
+                                                    <div className="flex items-center gap-2">
+                                                        <span className="text-sm font-bold text-slate-800 truncate">{mat.name}</span>
+                                                        {mat.reviewStatus === 'reviewing' && (
+                                                            <span className="flex items-center gap-1 text-[10px] font-semibold text-amber-600 bg-amber-50 px-1.5 py-0.5 rounded-full shrink-0">
+                                                                <span className="inline-block w-2.5 h-2.5 border-2 border-amber-500 border-t-transparent rounded-full animate-spin" />
+                                                                核验中
+                                                            </span>
+                                                        )}
+                                                        {mat.reviewStatus === 'passed' && (
+                                                            <span className="text-[10px] font-semibold text-green-600 bg-green-50 px-1.5 py-0.5 rounded-full shrink-0">已核验</span>
+                                                        )}
+                                                        {mat.reviewStatus === 'failed' && (
+                                                            <span className="text-[10px] font-semibold text-red-600 bg-red-50 px-1.5 py-0.5 rounded-full shrink-0">核验失败</span>
+                                                        )}
+                                                    </div>
                                                     <div className="flex items-center gap-3 mt-1 text-xs text-slate-500">
                                                         <span className="bg-slate-100 px-1.5 py-0.5 rounded font-medium">{mat.fileType}</span>
                                                         <span>{mat.uploadDate}</span>
@@ -525,7 +638,13 @@ export default function ApplicationsPage() {
                                                     <button className="p-1.5 text-slate-400 hover:text-slate-600 transition-colors rounded hover:bg-slate-100">
                                                         <Download className="w-4 h-4" />
                                                     </button>
-                                                    <button className="p-1.5 text-slate-400 hover:text-red-500 transition-colors rounded hover:bg-red-50">
+                                                    <button
+                                                        onClick={() => {
+                                                            void handleDeleteMaterial(mat.id, mat.name);
+                                                        }}
+                                                        className="p-1.5 text-slate-400 hover:text-red-500 transition-colors rounded hover:bg-red-50"
+                                                        title="删除素材"
+                                                    >
                                                         <Trash2 className="w-4 h-4" />
                                                     </button>
                                                 </div>
@@ -542,10 +661,47 @@ export default function ApplicationsPage() {
                                                         {Object.entries(mat.extractedData!).map(([key, value]) => (
                                                             <div key={key} className="bg-white rounded-lg border border-slate-200 p-3">
                                                                 <div className="text-[10px] text-slate-400 font-medium uppercase">{key}</div>
-                                                                <div className="text-sm font-semibold text-slate-800 mt-0.5">{value}</div>
+                                                                <div className="text-sm font-semibold text-slate-800 mt-0.5">
+                                                                    {typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean'
+                                                                        ? String(value)
+                                                                        : JSON.stringify(value)}
+                                                                </div>
                                                             </div>
                                                         ))}
                                                     </div>
+                                                </div>
+                                            )}
+
+                                            {/* Review detail for failed/reviewed materials */}
+                                            {isExpanded && mat.reviewDetail && (mat.reviewStatus === 'passed' || mat.reviewStatus === 'failed') && (
+                                                <div className={`border-t p-4 animate-in fade-in duration-200 ${mat.reviewStatus === 'passed' ? 'bg-green-50/30 border-green-100' : 'bg-red-50/30 border-red-100'}`}>
+                                                    <div className={`text-xs font-bold mb-2 flex items-center gap-1.5 ${mat.reviewStatus === 'passed' ? 'text-green-700' : 'text-red-700'}`}>
+                                                        {mat.reviewStatus === 'passed' ? <CheckCircle2 className="w-3.5 h-3.5" /> : <AlertCircle className="w-3.5 h-3.5" />}
+                                                        材料核验{mat.reviewStatus === 'passed' ? '通过' : '未通过'}
+                                                    </div>
+                                                    {(mat.reviewDetail as any).reason && (
+                                                        <p className="text-xs text-slate-600 mb-2">{(mat.reviewDetail as any).reason}</p>
+                                                    )}
+                                                    {Array.isArray((mat.reviewDetail as any).evidence) && (mat.reviewDetail as any).evidence.length > 0 && (
+                                                        <div className="mb-2">
+                                                            <span className="text-[10px] text-slate-400 font-medium">已识别证据</span>
+                                                            <ul className="text-xs text-green-700 list-disc list-inside">
+                                                                {(mat.reviewDetail as any).evidence.map((e: string, idx: number) => (
+                                                                    <li key={idx}>{e}</li>
+                                                                ))}
+                                                            </ul>
+                                                        </div>
+                                                    )}
+                                                    {Array.isArray((mat.reviewDetail as any).missing) && (mat.reviewDetail as any).missing.length > 0 && (
+                                                        <div>
+                                                            <span className="text-[10px] text-slate-400 font-medium">缺失项</span>
+                                                            <ul className="text-xs text-red-600 list-disc list-inside">
+                                                                {(mat.reviewDetail as any).missing.map((m: string, idx: number) => (
+                                                                    <li key={idx}>{m}</li>
+                                                                ))}
+                                                            </ul>
+                                                        </div>
+                                                    )}
                                                 </div>
                                             )}
                                         </div>

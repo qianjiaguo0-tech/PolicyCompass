@@ -13,12 +13,15 @@ import CollaborationPage from './pages/collaboration/CollaborationPage';
 import CollaborationDetailPage from './pages/collaboration/CollaborationDetailPage';
 import PolicyDetailPage from './pages/policy/PolicyDetailPage';
 import PolicyBlockerPage from './pages/policy/PolicyBlockerPage';
+import PolicyGraphPage from './pages/policies/PolicyGraphPage';
+import PolicyAgentPage from './pages/agent/PolicyAgentPage';
 import ParkLayout from './layouts/ParkLayout';
 import ParkSpacePage from './pages/park/ParkSpacePage';
 import { useAuth } from './contexts/AuthContext';
 
 function App() {
-  const { role } = useAuth();
+  const { role, token } = useAuth();
+  const isAuthenticated = Boolean(token);
 
   return (
     <BrowserRouter>
@@ -28,14 +31,16 @@ function App() {
         <Route path="/register" element={<RegisterPage />} />
 
         {/* Enterprise / Talent Routes */}
-        {role === 'enterprise' && (
+        {role === 'enterprise' && isAuthenticated && (
           <Route element={<MainLayout />}>
             <Route path="/dashboard" element={<DashboardPage />} />
             <Route path="/dashboard/profile-edit" element={<ProfilePage />} />
             <Route path="/profile" element={<Navigate to="/dashboard/profile-edit" replace />} />
             <Route path="/policies" element={<MatchingPage />} />
+            <Route path="/agent" element={<PolicyAgentPage />} />
             <Route path="/policy/:id" element={<PolicyDetailPage />} />
             <Route path="/policy/:id/blockers" element={<PolicyBlockerPage />} />
+            <Route path="/policies/graph" element={<PolicyGraphPage />} />
             <Route path="/applications" element={<ApplicationsPage />} />
             <Route path="/applications/:id/materials" element={<MaterialDetailPage />} />
             <Route path="/messages" element={<MessagesPage />} />
@@ -47,7 +52,7 @@ function App() {
         )}
 
         {/* Park Routes */}
-        {role === 'park' && (
+        {role === 'park' && isAuthenticated && (
           <Route element={<ParkLayout />}>
             <Route path="/park/dashboard" element={<Navigate to="/park/insights" replace />} />
             <Route path="/park/investment" element={<ParkSpacePage />} />
@@ -68,7 +73,7 @@ function App() {
 
         {/* Fallback */}
         <Route path="*" element={
-          role === null
+          !isAuthenticated || role === null
             ? <Navigate to="/login" replace />
             : role === 'park'
               ? <Navigate to="/park/insights" replace />

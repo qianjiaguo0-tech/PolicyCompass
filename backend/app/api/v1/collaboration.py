@@ -1,13 +1,25 @@
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.security import get_current_user
 from app.models.collaboration_opportunity import CollaborationOpportunity
 from app.models.user import User
+from app.schemas.collaboration import (
+    CollaborationMilestone,
+    CollaborationOpportunityDetail,
+    CollaborationOpportunityListItem,
+)
 from app.schemas.common import ResponseModel
-from app.schemas.collaboration import CollaborationOpportunityDetail, CollaborationOpportunityListItem, CollaborationMilestone
+from app.services.collaboration_engine import (
+    accept_invitation,
+    application_id_for_user_opportunity,
+    refresh_opportunities,
+    reject_invitation,
+    send_invitation,
+    visible_tags,
+)
 
 router = APIRouter()
 
@@ -39,7 +51,7 @@ def _to_list_item(row: CollaborationOpportunity) -> CollaborationOpportunityList
     )
 
 
-def _to_detail(row: CollaborationOpportunity) -> CollaborationOpportunityDetail:
+def _to_detail(row: CollaborationOpportunity, application_id: str | None = None) -> CollaborationOpportunityDetail:
     milestones = row.milestones if isinstance(row.milestones, list) else []
     milestone_items: list[CollaborationMilestone] = []
     for item in milestones:
@@ -71,12 +83,22 @@ def _to_detail(row: CollaborationOpportunity) -> CollaborationOpportunityDetail:
         myRole=row.my_role,
         partnerRole=row.partner_role,
         consortiumMembers=[str(x) for x in (row.consortium_members or [])],
-        implicitTags=[str(x) for x in (row.implicit_tags or [])],
+        implicitTags=visible_tags(row.implicit_tags),
         milestones=milestone_items,
         riskSuggestions=[str(x) for x in (row.risk_suggestions or [])],
         recommendedActions=[str(x) for x in (row.recommended_actions or [])],
+        applicationId=application_id,
         updatedAt=row.updated_at,
     )
+
+
+@router.post("/opportunities/refresh", response_model=ResponseModel[dict])
+async def refresh_my_opportunities(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    data = await refresh_opportunities(db, current_user)
+    return ResponseModel(data=data, message="协同机会已刷新")
 
 
 @router.get("/opportunities", response_model=ResponseModel[list[CollaborationOpportunityListItem]])
@@ -87,7 +109,10 @@ async def list_opportunities(
     rows = (
         await db.execute(
             select(CollaborationOpportunity)
-            .where(CollaborationOpportunity.user_id == current_user.id)
+            .where(
+                CollaborationOpportunity.user_id == current_user.id,
+                CollaborationOpportunity.status.in_(["suggested", "invited", "pending_response", "needs_info"]),
+            )
             .order_by(CollaborationOpportunity.updated_at.desc())
         )
     ).scalars().all()
@@ -104,7 +129,7 @@ async def list_needs(
             select(CollaborationOpportunity)
             .where(
                 CollaborationOpportunity.user_id == current_user.id,
-                CollaborationOpportunity.status.in_(["pending_response", "needs_info"]),
+                CollaborationOpportunity.status == "received",
             )
             .order_by(CollaborationOpportunity.updated_at.desc())
         )
@@ -146,29 +171,35 @@ async def get_opportunity_detail(
     ).scalar_one_or_none()
     if not row:
         raise HTTPException(status_code=404, detail="协同机会不存在")
-    return ResponseModel(data=_to_detail(row))
+    application_id = await application_id_for_user_opportunity(db, current_user, row)
+    return ResponseModel(data=_to_detail(row, application_id))
 
 
-@router.post("/opportunities/{opportunity_id}/connect", response_model=ResponseModel)
+@router.post("/opportunities/{opportunity_id}/connect", response_model=ResponseModel[dict])
 async def send_connect_request(
     opportunity_id: str,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    exists = (
-        await db.execute(
-            select(CollaborationOpportunity.id).where(
-                CollaborationOpportunity.id == opportunity_id,
-                CollaborationOpportunity.user_id == current_user.id,
-            )
-        )
-    ).scalar_one_or_none()
-    if not exists:
-        raise HTTPException(status_code=404, detail="协同机会不存在")
-    await db.execute(
-        update(CollaborationOpportunity)
-        .where(CollaborationOpportunity.id == opportunity_id, CollaborationOpportunity.user_id == current_user.id)
-        .values(status="connected", status_label="已对接")
-    )
-    await db.commit()
-    return ResponseModel(message="已发起对接")
+    data = await send_invitation(db, current_user, opportunity_id)
+    return ResponseModel(data=data, message="已发起协同邀请")
+
+
+@router.post("/opportunities/{opportunity_id}/accept", response_model=ResponseModel[dict])
+async def accept_collaboration_request(
+    opportunity_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    data = await accept_invitation(db, current_user, opportunity_id)
+    return ResponseModel(data=data, message="已接受协同邀请")
+
+
+@router.post("/opportunities/{opportunity_id}/reject", response_model=ResponseModel[dict])
+async def reject_collaboration_request(
+    opportunity_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    data = await reject_invitation(db, current_user, opportunity_id)
+    return ResponseModel(data=data, message="已拒绝协同邀请")

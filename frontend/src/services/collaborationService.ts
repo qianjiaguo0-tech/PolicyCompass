@@ -18,7 +18,7 @@ interface CollabOpportunityApi {
     matchReason?: string | null;
     blocker?: string | null;
     expectedReturn: string;
-    status: 'pending_response' | 'needs_info' | 'connected';
+    status: CollabOpportunity['status'];
     statusLabel: string;
     updatedAt: string;
 }
@@ -41,7 +41,15 @@ interface CollabOpportunityDetailApi extends CollabOpportunityApi {
     milestones?: CollabMilestoneApi[] | null;
     riskSuggestions?: string[] | null;
     recommendedActions?: string[] | null;
+    applicationId?: string | null;
     updatedAt: string;
+}
+
+interface CollaborationActionResponse {
+    status: CollabOpportunity['status'];
+    opportunity_id: string;
+    recipient_opportunity_id?: string;
+    application_id?: string | null;
 }
 
 const mapOpportunity = (row: CollabOpportunityApi): CollabOpportunity => ({
@@ -72,10 +80,18 @@ const mapOpportunityDetail = (row: CollabOpportunityDetailApi): CollabOpportunit
     milestones: row.milestones || [],
     riskSuggestions: row.riskSuggestions || [],
     recommendedActions: row.recommendedActions || [],
+    applicationId: row.applicationId || null,
     updatedAt: row.updatedAt,
 });
 
 export const CollaborationService = {
+    refreshOpportunities: async (): Promise<{ scanned: number; created: number; skipped: number }> => {
+        const res = await apiClient.post<ApiResponse<{ scanned: number; created: number; skipped: number }>>(
+            '/api/v1/collaboration/opportunities/refresh'
+        );
+        return res.data.data;
+    },
+
     getOpportunities: async (): Promise<CollabOpportunity[]> => {
         const res = await apiClient.get<ApiResponse<CollabOpportunityApi[]>>('/api/v1/collaboration/opportunities');
         return (res.data.data || []).map(mapOpportunity);
@@ -96,7 +112,18 @@ export const CollaborationService = {
         return (res.data.data || []).map(mapOpportunity);
     },
 
-    sendConnectRequest: async (id: string): Promise<void> => {
-        await apiClient.post(`/api/v1/collaboration/opportunities/${id}/connect`);
+    sendConnectRequest: async (id: string): Promise<CollaborationActionResponse> => {
+        const res = await apiClient.post<ApiResponse<CollaborationActionResponse>>(`/api/v1/collaboration/opportunities/${id}/connect`);
+        return res.data.data;
+    },
+
+    acceptRequest: async (id: string): Promise<CollaborationActionResponse> => {
+        const res = await apiClient.post<ApiResponse<CollaborationActionResponse>>(`/api/v1/collaboration/opportunities/${id}/accept`);
+        return res.data.data;
+    },
+
+    rejectRequest: async (id: string): Promise<CollaborationActionResponse> => {
+        const res = await apiClient.post<ApiResponse<CollaborationActionResponse>>(`/api/v1/collaboration/opportunities/${id}/reject`);
+        return res.data.data;
     },
 };

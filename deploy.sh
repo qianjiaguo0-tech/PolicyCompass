@@ -1,141 +1,162 @@
 #!/bin/bash
 
-# PolicyCompass 一键部署脚本
-# 适用于腾讯云服务器（端口已调整避免冲突）
+# PolicyCompass one-command production deploy.
+# Services: PostgreSQL + backend + frontend + Caddy.
 
 set -e
 
-echo "=========================================="
-echo "PolicyCompass 部署脚本"
-echo "=========================================="
+COMPOSE_FILE="docker-compose.prod.yml"
 
-# 颜色定义
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
-NC='\033[0m' # No Color
+NC='\033[0m'
 
-# 检查 Docker 是否安装
-if ! command -v docker &> /dev/null; then
-    echo -e "${RED}错误: Docker 未安装${NC}"
+echo "=========================================="
+echo "PolicyCompass deploy"
+echo "=========================================="
+
+if ! command -v docker >/dev/null 2>&1; then
+    echo -e "${RED}Error: Docker is not installed.${NC}"
     exit 1
 fi
 
-# 检查 docker-compose 是否安装
-if ! command -v docker-compose &> /dev/null; then
-    echo -e "${RED}错误: docker-compose 未安装${NC}"
+if ! command -v docker-compose >/dev/null 2>&1; then
+    echo -e "${RED}Error: docker-compose is not installed.${NC}"
     exit 1
 fi
 
-# 配置环境变量
-echo -e "${YELLOW}步骤 1/6: 配置环境变量${NC}"
+echo -e "${YELLOW}Step 1/7: Load environment${NC}"
 if [ ! -f .env ]; then
-    echo -e "${YELLOW}未找到 .env 文件，请输入配置信息：${NC}"
-    
-    read -p "数据库 URL (格式: postgresql+asyncpg://user:password@host:port/dbname): " DATABASE_URL
-    read -p "JWT Secret Key (留空自动生成): " SECRET_KEY
-    read -p "通义千问 API Key: " QWEN_API_KEY
-    read -p "域名 (留空使用 localhost): " DOMAIN
-    
-    # 生成随机 SECRET_KEY
+    echo -e "${YELLOW}.env not found. Creating one for local PostgreSQL container.${NC}"
+
+    read -p "PostgreSQL password (leave empty to generate): " POSTGRES_PASSWORD
+    read -p "JWT Secret Key (leave empty to generate): " SECRET_KEY
+    read -p "LLM API Key: " QWEN_API_KEY
+    read -p "LLM Base URL [https://dashscope.aliyuncs.com/compatible-mode/v1]: " QWEN_BASE_URL
+    read -p "LLM Model [qwen-plus]: " QWEN_MODEL
+    read -p "Domain or server IP [localhost]: " DOMAIN
+
+    if [ -z "$POSTGRES_PASSWORD" ]; then
+        POSTGRES_PASSWORD=$(openssl rand -hex 16)
+        echo -e "${GREEN}Generated POSTGRES_PASSWORD.${NC}"
+    fi
+
     if [ -z "$SECRET_KEY" ]; then
         SECRET_KEY=$(openssl rand -hex 32)
-        echo -e "${GREEN}已自动生成 SECRET_KEY${NC}"
+        echo -e "${GREEN}Generated SECRET_KEY.${NC}"
     fi
-    
-    # 创建 .env 文件
+
+    QWEN_BASE_URL=${QWEN_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
+    QWEN_MODEL=${QWEN_MODEL:-qwen-plus}
+    DOMAIN=${DOMAIN:-localhost}
+
     cat > .env << EOF
-# PostgreSQL (使用阿里云数据库)
-DATABASE_URL=${DATABASE_URL}
+# PostgreSQL in docker-compose.prod.yml
+POSTGRES_DB=policy
+POSTGRES_USER=policy
+POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+DATABASE_URL=postgresql+asyncpg://policy:${POSTGRES_PASSWORD}@postgres:5432/policy
 
 # JWT
 SECRET_KEY=${SECRET_KEY}
 ACCESS_TOKEN_EXPIRE_MINUTES=60
 
-# Qwen (通义千问)
+# LLM provider compatible with OpenAI SDK
 QWEN_API_KEY=${QWEN_API_KEY}
-QWEN_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
-QWEN_MODEL=qwen-plus
+QWEN_BASE_URL=${QWEN_BASE_URL}
+QWEN_MODEL=${QWEN_MODEL}
 
 # File uploads
 UPLOAD_DIR=./uploads
 
 # Domain
-DOMAIN=${DOMAIN:-localhost}
+DOMAIN=${DOMAIN}
 EOF
-    echo -e "${GREEN}.env 文件已创建${NC}"
+    echo -e "${GREEN}.env created.${NC}"
 else
-    echo -e "${GREEN}.env 文件已存在，跳过配置${NC}"
+    echo -e "${GREEN}.env exists. Using current configuration.${NC}"
 fi
 
-# 停止旧容器
-echo -e "${YELLOW}步骤 2/6: 停止旧容器（如果存在）${NC}"
-docker-compose -f docker-compose.prod.yml down 2>/dev/null || true
+if grep -q "@localhost:" .env; then
+    echo -e "${RED}Error: .env DATABASE_URL still points to localhost.${NC}"
+    echo "For Docker production deploy, use:"
+    echo "DATABASE_URL=postgresql+asyncpg://policy:<password>@postgres:5432/policy"
+    echo "And set matching POSTGRES_PASSWORD=<password>."
+    exit 1
+fi
 
-# 构建镜像
-echo -e "${YELLOW}步骤 3/6: 构建 Docker 镜像${NC}"
-docker-compose -f docker-compose.prod.yml build --no-cache
+set -a
+. ./.env
+set +a
 
-# 运行数据库迁移
-echo -e "${YELLOW}步骤 4/6: 运行数据库迁移${NC}"
-docker-compose -f docker-compose.prod.yml run --rm backend alembic upgrade head
+POSTGRES_DB=${POSTGRES_DB:-policy}
+POSTGRES_USER=${POSTGRES_USER:-policy}
 
-# 启动服务
-echo -e "${YELLOW}步骤 5/6: 启动服务${NC}"
-docker-compose -f docker-compose.prod.yml up -d
+echo -e "${YELLOW}Step 2/7: Stop old app containers, keep volumes${NC}"
+docker-compose -f "$COMPOSE_FILE" down 2>/dev/null || true
 
-# 等待服务启动
-echo -e "${YELLOW}步骤 6/6: 等待服务启动...${NC}"
+echo -e "${YELLOW}Step 3/7: Build images${NC}"
+docker-compose -f "$COMPOSE_FILE" build --no-cache
+
+echo -e "${YELLOW}Step 4/7: Start PostgreSQL${NC}"
+docker-compose -f "$COMPOSE_FILE" up -d postgres
+
+echo -e "${YELLOW}Waiting for PostgreSQL...${NC}"
+for i in $(seq 1 30); do
+    if docker-compose -f "$COMPOSE_FILE" exec -T postgres pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB" >/dev/null 2>&1; then
+        echo -e "${GREEN}PostgreSQL is ready.${NC}"
+        break
+    fi
+    if [ "$i" -eq 30 ]; then
+        echo -e "${RED}PostgreSQL did not become ready in time.${NC}"
+        docker-compose -f "$COMPOSE_FILE" logs postgres
+        exit 1
+    fi
+    sleep 2
+done
+
+echo -e "${YELLOW}Step 5/7: Run database migrations${NC}"
+docker-compose -f "$COMPOSE_FILE" run --rm backend alembic upgrade head
+
+echo -e "${YELLOW}Step 6/7: Start application services${NC}"
+docker-compose -f "$COMPOSE_FILE" up -d
+
+echo -e "${YELLOW}Step 7/7: Health checks${NC}"
 sleep 10
+docker-compose -f "$COMPOSE_FILE" ps
 
-# 检查服务状态
-echo -e "${YELLOW}检查服务状态...${NC}"
-docker-compose -f docker-compose.prod.yml ps
-
-# 健康检查
-echo -e "${YELLOW}执行健康检查...${NC}"
-if curl -f http://localhost:8001/health &> /dev/null; then
-    echo -e "${GREEN}✓ 后端服务运行正常${NC}"
+if curl -f http://localhost:8001/health >/dev/null 2>&1; then
+    echo -e "${GREEN}Backend health check passed.${NC}"
 else
-    echo -e "${RED}✗ 后端服务健康检查失败${NC}"
+    echo -e "${RED}Backend health check failed.${NC}"
 fi
 
-if curl -f http://localhost:3002 &> /dev/null; then
-    echo -e "${GREEN}✓ 前端服务运行正常${NC}"
+if curl -f http://localhost:3002 >/dev/null 2>&1; then
+    echo -e "${GREEN}Frontend health check passed.${NC}"
 else
-    echo -e "${RED}✗ 前端服务健康检查失败${NC}"
+    echo -e "${RED}Frontend health check failed.${NC}"
 fi
 
-if curl -f http://localhost:8090 &> /dev/null; then
-    echo -e "${GREEN}✓ Caddy 代理运行正常${NC}"
+if curl -f http://localhost:8090 >/dev/null 2>&1; then
+    echo -e "${GREEN}Caddy proxy health check passed.${NC}"
 else
-    echo -e "${RED}✗ Caddy 代理健康检查失败${NC}"
+    echo -e "${RED}Caddy proxy health check failed.${NC}"
 fi
 
 echo ""
 echo "=========================================="
-echo -e "${GREEN}部署完成！${NC}"
+echo -e "${GREEN}Deploy finished.${NC}"
 echo "=========================================="
+echo "Public entry: http://${DOMAIN:-SERVER_IP}:8090"
+echo "Local Caddy:  http://localhost:8090"
+echo "Backend API:  http://localhost:8001"
 echo ""
-echo "服务访问地址："
-echo "  - 主入口 (Caddy):  http://localhost:8090"
-echo "  - 前端直连:        http://localhost:3002"
-echo "  - 后端 API:        http://localhost:8001"
+echo "Common commands:"
+echo "  docker-compose -f $COMPOSE_FILE ps"
+echo "  docker-compose -f $COMPOSE_FILE logs -f"
+echo "  docker-compose -f $COMPOSE_FILE restart"
+echo "  docker-compose -f $COMPOSE_FILE down"
 echo ""
-echo "端口说明（已避免冲突）："
-echo "  - 8090:  Caddy HTTP (原 80，避开 8080 冲突)"
-echo "  - 8453:  Caddy HTTPS (原 443)"
-echo "  - 3002:  前端服务 (原 3000)"
-echo "  - 8001:  后端 API (原 8000)"
-echo ""
-echo "常用命令："
-echo "  查看日志:   docker-compose -f docker-compose.prod.yml logs -f"
-echo "  停止服务:   docker-compose -f docker-compose.prod.yml down"
-echo "  重启服务:   docker-compose -f docker-compose.prod.yml restart"
-echo "  查看状态:   docker-compose -f docker-compose.prod.yml ps"
-echo ""
-echo "注意事项："
-echo "  1. 请确保阿里云数据库可以从此服务器访问"
-echo "  2. 如需外网访问，请在腾讯云安全组开放 8090 端口"
-echo "  3. 生产环境建议配置域名和 HTTPS"
-echo ""
+echo "Note: docker-compose down does not delete PostgreSQL data."
+echo "Do not run docker-compose down -v unless you intentionally want to delete database volumes."

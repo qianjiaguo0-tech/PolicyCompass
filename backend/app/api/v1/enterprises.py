@@ -8,6 +8,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import get_current_user
+from app.models.enterprise_achievement import EnterpriseAchievement
+from app.schemas.achievement import AchievementResponse
 from app.models.enterprise import Enterprise
 from app.models.material import Material
 from app.models.user import User
@@ -136,3 +138,17 @@ async def get_completeness(
     filled = sum(1 for f in jsonb_fields if _is_filled(getattr(ent, f)))
     score = round(filled / len(jsonb_fields) * 100, 1)
     return ResponseModel(data={"completeness_score": score, "filled": filled, "total": len(jsonb_fields)})
+
+
+@router.get("/me/achievements", response_model=ResponseModel[list[AchievementResponse]])
+async def get_my_achievements(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    result = await db.execute(
+        select(EnterpriseAchievement)
+        .where(EnterpriseAchievement.user_id == current_user.id)
+        .order_by(EnterpriseAchievement.granted_at.desc().nullslast(), EnterpriseAchievement.created_at.desc())
+    )
+    items = [AchievementResponse.model_validate(a) for a in result.scalars().all()]
+    return ResponseModel(data=items)

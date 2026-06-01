@@ -259,6 +259,40 @@ export default function MaterialDetailPage() {
                 </div>
             )}
 
+            {data.generatedDocuments && data.generatedDocuments.length > 0 && (
+                <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+                    <div className="px-5 pt-5 pb-3 border-b border-slate-100 flex items-center justify-between">
+                        <h2 className="text-sm font-bold text-slate-700 flex items-center gap-2">
+                            <Sparkles className="w-4 h-4 text-blue-500" />
+                            AI 生成申报材料
+                        </h2>
+                        <button
+                            onClick={() => {
+                                if (data.applicationId) {
+                                    ApplicationService.exportDocx(data.applicationId);
+                                }
+                            }}
+                            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 transition-colors"
+                        >
+                            <Download className="w-3.5 h-3.5" />
+                            导出全部 Word
+                        </button>
+                    </div>
+                    <div className="p-5 space-y-4">
+                        {data.generatedDocuments.map((doc, idx) => (
+                            <div key={`${doc.name}-${idx}`} className="rounded-xl border border-slate-100 bg-slate-50 p-4">
+                                <div className="flex items-center justify-between gap-3 mb-3">
+                                    <h3 className="text-sm font-bold text-slate-800">{doc.name}</h3>
+                                </div>
+                                <pre className="whitespace-pre-wrap text-sm leading-7 text-slate-700 font-sans max-h-72 overflow-auto">
+                                    {doc.content}
+                                </pre>
+                            </div>
+                        ))}
+                    </div>
+                </div>
+            )}
+
             {/* ===== 操作按钮 (未定稿时) ===== */}
             {!data.isFinalized && (
                 <div className="flex items-center gap-3">

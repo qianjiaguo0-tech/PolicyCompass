@@ -15,9 +15,11 @@ from app.core.security import get_current_user
 from app.models.favorite import Favorite
 from app.models.policy import Policy
 from app.models.policy_embedding import PolicyEmbedding
+from app.models.policy_relationship import PolicyRelationship
 from app.models.user import User
-from app.schemas.common import PaginatedData, ResponseModel
+from app.schemas.common import AnyResponseModel, PaginatedData, ResponseModel
 from app.schemas.policy import PolicyCreate, PolicyListItem, PolicyResponse
+from app.utils.policy_cleaning import clean_policy_text, clean_policy_title
 
 router = APIRouter()
 
@@ -68,7 +70,7 @@ def _apply_policy_filters(
 
 def _build_search_text(policy: Policy) -> str:
     parts = [
-        policy.title or "",
+        clean_policy_title(policy.title, policy.original_text),
         policy.issuing_authority or "",
         policy.level or "",
         policy.policy_type or "",
@@ -76,8 +78,8 @@ def _build_search_text(policy: Policy) -> str:
         policy.applicable_target or "",
         policy.department_category or "",
         policy.region or "",
-        policy.interpretation or "",
-        policy.original_text or "",
+        clean_policy_text(policy.interpretation) or "",
+        clean_policy_text(policy.original_text) or "",
     ]
     return "\n".join([p.strip() for p in parts if p and p.strip()])
 
@@ -133,7 +135,7 @@ async def _serialize_policies(
     items = [
         PolicyListItem(
             id=p.id,
-            title=p.title,
+            title=clean_policy_title(p.title, p.original_text),
             issuing_authority=p.issuing_authority,
             level=p.level,
             policy_type=p.policy_type,
@@ -146,6 +148,8 @@ async def _serialize_policies(
             is_favorited=p.id in favorite_set,
             region=p.region,
             publish_date=p.publish_date,
+            expiry_date=p.expiry_date,
+            apply_start_date=p.apply_start_date,
             apply_end_date=p.apply_end_date,
             support_details=p.support_details,
             semantic_score=(semantic_scores or {}).get(p.id),
@@ -310,6 +314,48 @@ async def semantic_search_policies(
     return ResponseModel(data=PaginatedData(total=total, page=page, page_size=page_size, items=items))
 
 
+@router.get("/relationships", response_model=AnyResponseModel)
+async def get_policy_relationships(
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    """Return policy knowledge graph: nodes + edges for visualization."""
+    policies = (await db.execute(select(Policy))).scalars().all()
+    relationships = (await db.execute(select(PolicyRelationship))).scalars().all()
+
+    # Build node list
+    policy_type_color: dict[str, str] = {
+        "资金补贴": "#f59e0b", "资质认定": "#10b981", "税收优惠": "#3b82f6",
+        "人才补贴": "#8b5cf6", "设备补贴": "#ef4444", "场景开放": "#06b6d4",
+    }
+    nodes = []
+    for p in policies:
+        nodes.append({
+            "id": p.id,
+            "label": clean_policy_title(p.title, p.original_text)[:20],
+            "fullTitle": clean_policy_title(p.title, p.original_text),
+            "type": p.policy_type or "其他",
+            "region": p.region or "",
+            "color": policy_type_color.get(p.policy_type or "", "#6366f1"),
+            "level": p.level or "",
+        })
+
+    # Build edge list
+    edges = []
+    for r in relationships:
+        edges.append({
+            "source": r.source_policy_id,
+            "target": r.target_policy_id,
+            "type": r.relationship_type,
+            "label": r.description,
+        })
+
+    return ResponseModel(data={
+        "nodes": nodes,
+        "edges": edges,
+    })
+
+
 @router.get("/{policy_id}", response_model=ResponseModel[PolicyResponse])
 async def get_policy(
     policy_id: str,
@@ -325,7 +371,7 @@ async def get_policy(
     ).scalar_one_or_none()
     payload = PolicyResponse(
         id=policy.id,
-        title=policy.title,
+        title=clean_policy_title(policy.title, policy.original_text),
         issuing_authority=policy.issuing_authority,
         level=policy.level,
         policy_type=policy.policy_type,
@@ -347,8 +393,8 @@ async def get_policy(
         prerequisites=policy.prerequisites,
         materials_required=policy.materials_required,
         review_status=policy.review_status,
-        original_text=policy.original_text,
-        interpretation=policy.interpretation,
+        original_text=clean_policy_text(policy.original_text),
+        interpretation=clean_policy_text(policy.interpretation),
         effective_date=policy.effective_date,
         expiry_date=policy.expiry_date,
         apply_start_date=policy.apply_start_date,
@@ -368,7 +414,10 @@ async def create_policy(
 ):
     if current_user.role not in ("park", "admin"):
         raise HTTPException(status_code=403, detail="仅园区或管理员可创建政策")
-    policy = Policy(id=uuid4().hex, **body.model_dump())
+    payload = body.model_dump()
+    payload["title"] = clean_policy_title(payload.get("title"), payload.get("original_text"))
+    payload["original_text"] = clean_policy_text(payload.get("original_text"))
+    policy = Policy(id=uuid4().hex, **payload)
     if current_user.role == "park":
         policy.source_type = "park"
     db.add(policy)
