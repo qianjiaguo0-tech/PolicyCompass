@@ -1,5 +1,4 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
-import HomePage from './pages/HomePage';
 import LoginPage from './pages/auth/LoginPage';
 import RegisterPage from './pages/auth/RegisterPage';
 import MainLayout from './layouts/MainLayout';
@@ -26,7 +25,13 @@ function App() {
   return (
     <BrowserRouter>
       <Routes>
-        <Route path="/" element={<HomePage />} />
+        <Route path="/" element={
+          !isAuthenticated || role === null
+            ? <LoginPage />
+            : role === 'park'
+              ? <Navigate to="/park/insights" replace />
+              : <Navigate to="/dashboard" replace />
+        } />
         <Route path="/login" element={<LoginPage />} />
         <Route path="/register" element={<RegisterPage />} />
 

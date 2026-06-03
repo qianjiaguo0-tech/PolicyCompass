@@ -76,14 +76,6 @@ export default function LoginPage() {
             <div className="absolute top-[-20%] left-[-10%] w-[50%] h-[50%] bg-brand-tech/5 rounded-full blur-[120px] pointer-events-none" />
             <div className="absolute bottom-[-10%] right-[-10%] w-[40%] h-[40%] bg-brand-deep/5 rounded-full blur-[100px] pointer-events-none" />
 
-            {/* Back Button */}
-            <button
-                onClick={() => navigate('/')}
-                className="absolute top-8 left-8 text-adaptive-text-muted hover:text-brand-tech transition-colors flex items-center gap-2 font-medium"
-            >
-                <ArrowRight className="w-4 h-4 rotate-180" /> 返回首页
-            </button>
-
             <div className="w-full max-w-md relative z-10">
                 {/* Logo Area */}
                 <div className="flex flex-col items-center mb-8">
