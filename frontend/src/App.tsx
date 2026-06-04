@@ -19,8 +19,16 @@ import ParkSpacePage from './pages/park/ParkSpacePage';
 import { useAuth } from './contexts/AuthContext';
 
 function App() {
-  const { role, token } = useAuth();
+  const { role, token, isAuthReady } = useAuth();
   const isAuthenticated = Boolean(token);
+
+  if (!isAuthReady) {
+    return (
+      <div className="min-h-screen bg-adaptive-bg flex items-center justify-center text-sm font-medium text-adaptive-text-muted">
+        正在恢复登录状态...
+      </div>
+    );
+  }
 
   return (
     <BrowserRouter>

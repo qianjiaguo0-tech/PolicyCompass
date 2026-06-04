@@ -19,6 +19,7 @@ interface AuthContextType {
     role: Role;
     userRole: BackendRole;
     token: string | null;
+    isAuthReady: boolean;
     login: (selectedRole: Role) => void;
     loginWithSession: (session: AuthSession) => void;
     logout: () => void;
@@ -30,6 +31,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const [role, setRole] = useState<Role>(null);
     const [userRole, setUserRole] = useState<BackendRole>(null);
     const [token, setToken] = useState<string | null>(null);
+    const [isAuthReady, setIsAuthReady] = useState(false);
 
     const mapBackendRoleToAppRole = (rawRole: BackendRole): Role => {
         if (rawRole === 'park') return 'park';
@@ -57,6 +59,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             setRole(null);
             setUserRole(null);
             setToken(null);
+            setIsAuthReady(true);
             return;
         }
 
@@ -72,6 +75,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (savedToken) {
             setToken(savedToken);
         }
+        setIsAuthReady(true);
     }, []);
 
     const login = (selectedRole: Role) => {
@@ -109,7 +113,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
 
     return (
-        <AuthContext.Provider value={{ role, userRole, token, login, loginWithSession, logout }}>
+        <AuthContext.Provider value={{ role, userRole, token, isAuthReady, login, loginWithSession, logout }}>
             {children}
         </AuthContext.Provider>
     );
