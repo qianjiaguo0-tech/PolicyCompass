@@ -57,6 +57,11 @@ const detailRejectKeywords = [
   '立法工作计划',
   '重大行政决策',
   '事项目录',
+  '研究课题征集',
+  '课题征集',
+  '委托研究',
+  '课题承担',
+  '承担课题',
   '行政处罚',
   '人事任免',
   '土地征收',
@@ -88,18 +93,48 @@ const applyAnchorPatterns = [
   /(申报|申请|申领|办理|兑现|服务|入口|系统|平台|登录|渝快办|惠企|政策兑现|人才补贴|补贴补助)/,
 ];
 
-const attachmentPattern = /\.(pdf|doc|docx|xls|xlsx|zip|rar)(\?.*)?$/i;
+const attachmentPattern = /\.(pdf|doc|docx|xls|xlsx|wps|et|ofd|ceb|zip|rar)(\?.*)?$/i;
 const rawUrlPattern = /https?:\/\/[^\s，。；、)）】》"'<>]+/gi;
+const fillableAttachmentRoles = new Set(['application_form', 'summary_table', 'commitment_letter']);
+
+function classifyAttachmentRole(attachment) {
+  const text = normalizeText([
+    attachment.title,
+    attachment.file_name,
+    attachment.url,
+    attachment.local_path,
+    attachment.converted_path,
+  ].filter(Boolean).join(' '));
+
+  if (/申报书|申请书|申报表|申请表|项目申报书|项目申请书|申报模板|申请模板/.test(text)) return 'application_form';
+  if (/汇总表|明细表|统计表|台账|清单表/.test(text)) return 'summary_table';
+  if (/承诺书|真实性承诺|信用承诺|声明/.test(text)) return 'commitment_letter';
+  if (/材料清单|佐证材料|附件清单|目录/.test(text)) return 'material_checklist';
+  if (/指南|操作指南|申报指南|办理指南|说明/.test(text)) return 'application_guide';
+  if (/通知|办法|细则|规定|方案|意见|规范性文件|印发|原文/.test(text)) return 'policy_document';
+  return 'other';
+}
+
+function withAttachmentRole(attachment) {
+  const role = attachment.attachment_role || classifyAttachmentRole(attachment);
+  return {
+    ...attachment,
+    attachment_role: role,
+    fillable: fillableAttachmentRoles.has(role),
+  };
+}
 
 function parseArgs() {
   const args = {
     config: defaultConfig,
     output: defaultOutput,
+    attachmentsDir: path.join(root, 'data', 'policies', 'attachments'),
     maxPerSource: 20,
     minTextLength: 80,
     headful: false,
     broad: false,
     noSearch: false,
+    downloadAttachments: false,
   };
 
   for (let index = 2; index < process.argv.length; index += 1) {
@@ -109,6 +144,8 @@ function parseArgs() {
       args.config = path.resolve(process.argv[++index]);
     } else if (arg === '--output') {
       args.output = path.resolve(process.argv[++index]);
+    } else if (arg === '--attachments-dir') {
+      args.attachmentsDir = path.resolve(process.argv[++index]);
     } else if (arg === '--max-per-source') {
       args.maxPerSource = Number(process.argv[++index]);
     } else if (arg === '--min-text-length') {
@@ -119,17 +156,21 @@ function parseArgs() {
       args.broad = true;
     } else if (arg === '--no-search') {
       args.noSearch = true;
+    } else if (arg === '--download-attachments') {
+      args.downloadAttachments = true;
     } else if (arg === '--help' || arg === '-h') {
       console.log(`Usage:
-  node scripts/crawl_policies_browser.mjs [--max-per-source 20] [--headful] [--broad] [--no-search]
+  node scripts/crawl_policies_browser.mjs [--max-per-source 20] [--headful] [--broad] [--no-search] [--download-attachments]
 
 Options:
   --config PATH           Source config JSON. Default: data/policy_sources.json
   --output PATH           Output JSONL. Default: data/policies/crawled_policies.jsonl
+  --attachments-dir PATH  Directory for downloaded official attachments.
   --max-per-source NUM    Max detail pages per configured source.
   --min-text-length NUM   Min extracted text length before saving. Default: 80
   --broad                 Save broad policy candidates for later LLM filtering.
   --no-search             Do not use Bing search_queries, only crawl start_urls.
+  --download-attachments  Download official pdf/doc/xls/zip attachments found on policy pages.
   --headful               Show browser window while crawling.
 `);
       process.exit(0);
@@ -158,6 +199,35 @@ function uniqBy(items, keyFn) {
   return output;
 }
 
+function uniqStrings(items) {
+  return Array.from(new Set((items || []).filter(Boolean).map((item) => String(item))));
+}
+
+function roleKeywords(source, keywordProfiles) {
+  const targetProfiles = keywordProfiles?.target_roles || {};
+
+  return (source.target_roles || []).flatMap((role) => targetProfiles[role] || []);
+}
+
+function hydrateSource(rawSource, config) {
+  const keywordProfiles = config.keyword_profiles || {};
+
+  return {
+    ...rawSource,
+    include_keywords: uniqStrings([
+      ...(keywordProfiles.application || []),
+      ...(keywordProfiles.professional || []),
+      ...roleKeywords(rawSource, keywordProfiles),
+      ...(rawSource.include_keywords || []),
+      ...(rawSource.topic_keywords || []),
+    ]),
+    exclude_keywords: uniqStrings([
+      ...(keywordProfiles.exclude || []),
+      ...(rawSource.exclude_keywords || []),
+    ]),
+  };
+}
+
 function makePolicyId(url) {
   return `pol_${crypto.createHash('sha1').update(url).digest('hex').slice(0, 28)}`;
 }
@@ -174,6 +244,10 @@ function getRejectKeywords(source, { includeNonBlocking = true } = {}) {
 }
 
 function isRejectedPolicyText(text, source, options = {}) {
+  if (isResearchCommissionText(text)) {
+    return true;
+  }
+
   return getRejectKeywords(source, options).some((keyword) => text.includes(keyword));
 }
 
@@ -187,6 +261,10 @@ function isApplicationPolicyText(text, source) {
 
 function isBadExtractedTitle(title) {
   return /^(文件下载|附件下载|相关下载|下载|正文|内容|详细内容)$/.test(normalizeText(title));
+}
+
+function isResearchCommissionText(text) {
+  return /(研究课题.{0,12}征集|课题.{0,12}征集|委托研究|课题承担|承担课题|课题申报)/.test(text);
 }
 
 function hostAllowed(hostname, source, domainsKey = 'allowed_domains') {
@@ -581,10 +659,10 @@ async function extractApplyAndAttachmentLinks(page, source, bodyText) {
     }
 
     if (attachmentPattern.test(parsed.pathname)) {
-      attachments.push({
+      attachments.push(withAttachmentRole({
         title: text || path.basename(parsed.pathname),
         url: href,
-      });
+      }));
       continue;
     }
 
@@ -629,6 +707,225 @@ async function extractApplyAndAttachmentLinks(page, source, bodyText) {
     applyCandidates: uniqueApplyCandidates,
     bestApplyUrl: uniqueApplyCandidates[0]?.url || null,
     attachments: uniqBy(attachments, (item) => item.url).slice(0, 30),
+  };
+}
+
+function safeFileName(value, fallback = 'attachment') {
+  const cleaned = normalizeText(value)
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .replace(/\s+/g, '_')
+    .slice(0, 120);
+
+  return cleaned || fallback;
+}
+
+function extensionFromUrl(url) {
+  try {
+    return path.extname(new URL(url).pathname) || '';
+  } catch {
+    return '';
+  }
+}
+
+function extensionFromName(value) {
+  return path.extname(String(value || '')).replace(/^\./, '').toLowerCase();
+}
+
+function hexPrefix(bytes, length = 8) {
+  return Array.from(bytes.slice(0, length))
+    .map((byte) => byte.toString(16).padStart(2, '0').toUpperCase())
+    .join(' ');
+}
+
+function startsWithBytes(bytes, signature) {
+  return signature.every((byte, index) => bytes[index] === byte);
+}
+
+function detectAttachmentFile(bytes, fileName, contentType, sourceUrl) {
+  const expectedExtension = extensionFromName(fileName) || extensionFromName(sourceUrl);
+  const lowerContentType = String(contentType || '').toLowerCase();
+  const headText = bytes.slice(0, 512).toString('utf8').toLowerCase();
+  const signature = hexPrefix(bytes, 12);
+  const base = {
+    expected_extension: expectedExtension || null,
+    file_signature: signature,
+    format_valid: false,
+    actual_file_type: 'unknown',
+    format_status: 'unknown',
+    needs_conversion: false,
+    open_hint: '无法确认附件真实格式，建议人工复核。',
+  };
+
+  if (!bytes.length) {
+    return {
+      ...base,
+      format_status: 'empty_file',
+      open_hint: '下载结果为空文件，需要重新下载或检查官网链接。',
+    };
+  }
+
+  if (headText.includes('<!doctype html') || headText.includes('<html')) {
+    return {
+      ...base,
+      actual_file_type: 'html',
+      format_status: 'html_response',
+      open_hint: '官网返回的是网页内容，不是真正的申报附件。',
+    };
+  }
+
+  if (startsWithBytes(bytes, [0x25, 0x50, 0x44, 0x46])) {
+    return {
+      ...base,
+      format_valid: true,
+      actual_file_type: 'pdf',
+      format_status: expectedExtension && expectedExtension !== 'pdf' ? 'extension_mismatch' : 'ok',
+      open_hint: 'PDF 附件格式正常。',
+    };
+  }
+
+  if (startsWithBytes(bytes, [0x50, 0x4B, 0x03, 0x04])) {
+    const zipTypeByExtension = {
+      docx: 'docx',
+      xlsx: 'xlsx',
+      ofd: 'ofd',
+      zip: 'zip',
+    };
+    const actualType = zipTypeByExtension[expectedExtension] || 'zip';
+
+    return {
+      ...base,
+      format_valid: true,
+      actual_file_type: actualType,
+      format_status: expectedExtension && !['docx', 'xlsx', 'ofd', 'zip'].includes(expectedExtension)
+        ? 'extension_mismatch'
+        : 'ok',
+      open_hint: `${actualType.toUpperCase()} 附件格式正常。`,
+    };
+  }
+
+  if (startsWithBytes(bytes, [0xD0, 0xCF, 0x11, 0xE0])) {
+    const actualType = ['doc', 'xls', 'wps', 'et'].includes(expectedExtension)
+      ? expectedExtension
+      : 'legacy_office';
+
+    return {
+      ...base,
+      format_valid: true,
+      actual_file_type: actualType,
+      format_status: 'legacy_office',
+      needs_conversion: ['doc', 'xls', 'wps', 'et', 'legacy_office'].includes(actualType),
+      open_hint: '老版 Office/OLE 文档，能下载但可能和新版 Word 兼容性不好，建议先转换成 docx/xlsx。',
+    };
+  }
+
+  if (startsWithBytes(bytes, [0x52, 0x61, 0x72, 0x21])) {
+    return {
+      ...base,
+      format_valid: true,
+      actual_file_type: 'rar',
+      format_status: expectedExtension && expectedExtension !== 'rar' ? 'extension_mismatch' : 'ok',
+      open_hint: 'RAR 压缩包格式正常。',
+    };
+  }
+
+  if (expectedExtension === 'ceb') {
+    return {
+      ...base,
+      format_valid: true,
+      actual_file_type: 'ceb',
+      format_status: 'special_format',
+      open_hint: 'CEB 是政府常见专用格式，通常需要专用阅读器或转换后处理。',
+    };
+  }
+
+  if (lowerContentType.includes('msword') || lowerContentType.includes('officedocument')) {
+    return {
+      ...base,
+      format_valid: true,
+      actual_file_type: expectedExtension || 'office',
+      format_status: 'content_type_only',
+      open_hint: '服务器声明为 Office 文档，但文件签名无法完全确认，建议复核。',
+    };
+  }
+
+  return base;
+}
+
+async function downloadAttachment(attachment, recordId, args) {
+  const ext = extensionFromUrl(attachment.url);
+  const title = attachment.title || path.basename(new URL(attachment.url).pathname) || 'attachment';
+  const baseName = safeFileName(title);
+  const fileName = `${recordId}_${baseName}${ext && !baseName.endsWith(ext) ? ext : ''}`;
+  const filePath = path.join(args.attachmentsDir, fileName);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 30000);
+
+  try {
+    fs.mkdirSync(args.attachmentsDir, { recursive: true });
+
+    const response = await fetch(attachment.url, {
+      signal: controller.signal,
+      headers: {
+        Referer: attachment.url,
+        'User-Agent': 'Mozilla/5.0 PolicyCompassBot/1.0',
+      },
+    });
+
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+
+    const bytes = Buffer.from(await response.arrayBuffer());
+    fs.writeFileSync(filePath, bytes);
+    const contentType = response.headers.get('content-type') || null;
+    const fileQuality = detectAttachmentFile(bytes, fileName, contentType, attachment.url);
+
+    return {
+      ...withAttachmentRole(attachment),
+      file_name: fileName,
+      local_path: path.relative(root, filePath).replace(/\\/g, '/'),
+      content_type: contentType,
+      size_bytes: bytes.length,
+      downloaded: true,
+      ...fileQuality,
+    };
+  } catch (error) {
+    return {
+      ...withAttachmentRole(attachment),
+      downloaded: false,
+      format_valid: false,
+      format_status: 'download_failed',
+      actual_file_type: null,
+      needs_conversion: false,
+      download_error: error.message,
+      open_hint: '附件下载失败，需要重新下载或检查官网链接。',
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function downloadRecordAttachments(record, args) {
+  const attachments = record.application_info?.attachments || [];
+
+  if (!args.downloadAttachments || !attachments.length) {
+    return record;
+  }
+
+  const downloaded = [];
+
+  for (const attachment of attachments.slice(0, 20)) {
+    downloaded.push(await downloadAttachment(attachment, record.id, args));
+  }
+
+  return {
+    ...record,
+    application_info: {
+      ...record.application_info,
+      attachments: downloaded,
+      attachments_downloaded: downloaded.filter((item) => item.downloaded).length,
+      attachments_dir: path.relative(root, args.attachmentsDir).replace(/\\/g, '/'),
+    },
   };
 }
 
@@ -698,6 +995,11 @@ async function extractRecordFromLoadedPage(page, source, candidate) {
     department_category: null,
     classification: {
       source_name: source.name,
+      source_region: source.region,
+      source_level: source.level,
+      source_department: source.department || null,
+      source_priority: source.priority || null,
+      source_target_roles: source.target_roles || [],
       crawl_method: 'playwright_browser',
       raw_link_text: candidate.linkText,
     },
@@ -711,6 +1013,9 @@ async function extractRecordFromLoadedPage(page, source, candidate) {
     application_info: {
       source_url: candidate.url,
       crawl_region: source.region,
+      source_department: source.department || null,
+      source_priority: source.priority || null,
+      source_target_roles: source.target_roles || [],
       is_application_policy: isApplicationPolicy,
       crawler_judgement: isApplicationPolicy ? 'application_policy' : 'candidate',
       final_gate: 'llm_filter_recommended',
@@ -801,7 +1106,8 @@ async function crawl() {
   let total = 0;
 
   try {
-    for (const source of config.sources || []) {
+    for (const rawSource of config.sources || []) {
+      const source = hydrateSource(rawSource, config);
       console.log(`[source] ${source.name}`);
 
       const sourceCandidates = [];
@@ -839,7 +1145,7 @@ async function crawl() {
 
       for (const candidate of uniqueCandidates) {
         try {
-          const record = await extractRecordWithFreshPage(context, source, candidate);
+          let record = await extractRecordWithFreshPage(context, source, candidate);
 
           if (!record.original_text || record.original_text.length < args.minTextLength) {
             console.log(`[skip] too little text: ${candidate.url}`);
@@ -850,6 +1156,8 @@ async function crawl() {
             console.log(`[skip] not application policy: ${record.title}`);
             continue;
           }
+
+          record = await downloadRecordAttachments(record, args);
 
           output.write(`${JSON.stringify(record)}\n`);
 

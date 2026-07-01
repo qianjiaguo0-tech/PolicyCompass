@@ -30,6 +30,133 @@ export interface AgentTraceStep {
     summary: string;
 }
 
+export interface AgentExecutionStep {
+    id: string;
+    name: string;
+    role: string;
+    status: 'done' | 'partial' | 'pending' | 'ready' | 'empty' | 'fallback' | 'failed' | 'blocked' | string;
+    model?: string | null;
+    input?: unknown;
+    output?: string;
+}
+
+export interface AgentEvidenceItem {
+    id: string;
+    type: 'material' | 'form_flow' | 'condition' | string;
+    requirement: string;
+    status: 'covered' | 'missing' | 'form_flow' | 'risk' | string;
+    status_label: string;
+    matched_material_id?: string | null;
+    matched_material_name?: string | null;
+    evidence?: string | null;
+    confidence?: number | null;
+    action?: string | null;
+}
+
+export interface AgentEvidenceMatrix {
+    policy_id?: string | null;
+    policy_title?: string | null;
+    summary: {
+        total?: number;
+        covered?: number;
+        missing?: number;
+        form_flow?: number;
+        risk?: number;
+    };
+    items: AgentEvidenceItem[];
+}
+
+export interface AgentMaterialGapItem {
+    id: string;
+    category: 'qualification' | 'required' | 'field_evidence' | 'conditional' | string;
+    category_label: string;
+    priority?: number;
+    source?: string | null;
+    source_label?: string | null;
+    requirement: string;
+    status?: string | null;
+    status_label?: string | null;
+    reason?: string | null;
+    suggested_material?: string | null;
+    action?: string | null;
+    field_label?: string | null;
+    target_id?: string | null;
+    matched_material_id?: string | null;
+    matched_material_name?: string | null;
+}
+
+export interface AgentMaterialGapSection {
+    category: string;
+    label: string;
+    description?: string | null;
+    priority?: number;
+    count: number;
+    items: AgentMaterialGapItem[];
+}
+
+export interface AgentMaterialGapMatrix {
+    policy_id?: string | null;
+    policy_title?: string | null;
+    summary: {
+        total?: number;
+        qualification?: number;
+        required?: number;
+        field_evidence?: number;
+        conditional?: number;
+        high_priority?: number;
+    };
+    sections: AgentMaterialGapSection[];
+    items: AgentMaterialGapItem[];
+}
+
+export interface AgentFieldEvidenceItem {
+    id: string;
+    target_id?: string | null;
+    field_label: string;
+    status: 'located' | 'missing' | 'needs_confirm' | 'image' | string;
+    status_label: string;
+    value?: string | null;
+    source_type?: string | null;
+    source_name?: string | null;
+    source_material_id?: string | null;
+    source_material_name?: string | null;
+    source_material_file_name?: string | null;
+    source_material_status?: string | null;
+    source_material_status_label?: string | null;
+    source_evidence_terms?: string[] | null;
+    material_category?: string | null;
+    material_category_label?: string | null;
+    missing_reason?: string | null;
+    priority?: number | null;
+    material_state?: string | null;
+    suggested_upload?: boolean | null;
+    evidence?: string | null;
+    confidence?: number | null;
+    suggested_material?: string | null;
+    action?: string | null;
+    feedback_status?: string | null;
+    feedback_note?: string | null;
+    feedback_created_at?: string | null;
+}
+
+export interface AgentFieldEvidenceMatrix {
+    application_id?: string | null;
+    policy_id?: string | null;
+    policy_title?: string | null;
+    template_title?: string | null;
+    message?: string | null;
+    feedback_count?: number | null;
+    summary: {
+        total?: number;
+        located?: number;
+        missing?: number;
+        needs_confirm?: number;
+        image?: number;
+        uploaded_candidates?: number;
+    };
+    items: AgentFieldEvidenceItem[];
+}
+
 export interface AgentAnalysisBlock {
     title: string;
     items: string[];
@@ -170,6 +297,11 @@ export interface AgentResponse {
     tools_used: string[];
     tool_steps: AgentToolStep[];
     agent_trace: AgentTraceStep[];
+    application_context?: Record<string, unknown> | null;
+    agent_execution_chain?: AgentExecutionStep[];
+    evidence_matrix?: AgentEvidenceMatrix | null;
+    field_evidence_matrix?: AgentFieldEvidenceMatrix | null;
+    material_gap_matrix?: AgentMaterialGapMatrix | null;
     generated_at: string;
 }
 

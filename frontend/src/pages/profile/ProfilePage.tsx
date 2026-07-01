@@ -21,7 +21,7 @@ import {
 import EnterpriseProfileForm from './components/EnterpriseProfileForm';
 import TalentProfileForm from './components/TalentProfileForm';
 import ParkProfileForm from './components/ParkProfileForm';
-import { ProfileService } from '../../services/profileService';
+import { ProfileService, type ProfileEditorData } from '../../services/profileService';
 import type { ProfileData } from '../../types/profile';
 import { useAuth } from '../../contexts/AuthContext';
 
@@ -34,6 +34,8 @@ export default function ProfilePage() {
         userRole === 'park' ? 'park' : userRole === 'talent' ? 'talent' : 'enterprise';
     const [previewRole, setPreviewRole] = useState<'talent' | 'enterprise' | 'park'>(initialPreviewRole);
     const [profileData, setProfileData] = useState<ProfileData | null>(null);
+    const [profileEditor, setProfileEditor] = useState<ProfileEditorData | null>(null);
+    const [profileEditorRevision, setProfileEditorRevision] = useState(0);
     const [isLoading, setIsLoading] = useState(true);
     const [errorMsg, setErrorMsg] = useState('');
 
@@ -53,6 +55,8 @@ export default function ProfilePage() {
 
     const findFieldLabel = (el: HTMLElement, form: HTMLElement): string => {
         if (el.tagName.toLowerCase() === 'input' && (el as HTMLInputElement).type === 'checkbox') {
+            const fieldGroup = el.closest('[data-field-label]') as HTMLElement | null;
+            if (fieldGroup?.dataset.fieldLabel) return normLabel(fieldGroup.dataset.fieldLabel);
             const wrap = el.closest('label');
             if (wrap) return normLabel(wrap.innerText || wrap.textContent || '');
         }
@@ -148,6 +152,7 @@ export default function ProfilePage() {
                 else if (cardTitle.includes('通用资质与知识产权')) sectionKey = label.includes('专利') || label.includes('软著') ? 'intellectual_property' : 'certifications';
                 else if (cardTitle.includes('AI专属合规状态')) sectionKey = 'ai_compliance';
                 else if (cardTitle.includes('OPC企业与路线图')) sectionKey = 'opc_info';
+                else if (cardTitle.includes('企业成果与历史荣誉')) sectionKey = 'policy_history';
             }
             if (role === 'talent') {
                 if (cardTitle.includes('基础与教育信息')) sectionKey = label === '姓名' || label === '身份证号' ? 'basic_info' : 'education';
@@ -170,7 +175,7 @@ export default function ProfilePage() {
             const key = label;
             if (el instanceof HTMLInputElement && el.type === 'checkbox') {
                 const arr = (section[key] as string[] | undefined) || [];
-                const text = label;
+                const text = normLabel((el.closest('label') as HTMLElement | null)?.innerText || label);
                 if (el.checked) {
                     if (!arr.includes(text)) arr.push(text);
                 } else {
@@ -214,8 +219,13 @@ export default function ProfilePage() {
                 sections: mergedSections,
             });
 
-            const latest = await ProfileService.getProfile(previewRole);
+            const [latest, latestEditor] = await Promise.all([
+                ProfileService.getProfile(previewRole),
+                ProfileService.getProfileEditor(previewRole),
+            ]);
             setProfileData(latest);
+            setProfileEditor(latestEditor);
+            setProfileEditorRevision((value) => value + 1);
             setIsSaving(false);
             setShowSuccess(true);
             setTimeout(() => setShowSuccess(false), 3000);
@@ -236,8 +246,14 @@ export default function ProfilePage() {
         const fetchProfile = async () => {
             setIsLoading(true);
             try {
-                const data = await ProfileService.getProfile(previewRole);
+                setProfileEditor(null);
+                const [data, editor] = await Promise.all([
+                    ProfileService.getProfile(previewRole),
+                    ProfileService.getProfileEditor(previewRole),
+                ]);
                 setProfileData(data);
+                setProfileEditor(editor);
+                setProfileEditorRevision((value) => value + 1);
             } catch (err) {
                 console.error("Failed to load profile", err);
             } finally {
@@ -248,7 +264,7 @@ export default function ProfilePage() {
         fetchProfile();
     }, [previewRole]);
 
-    if (isLoading || !profileData) {
+    if (isLoading || !profileData || !profileEditor) {
         return (
             <div className="w-full max-w-7xl mx-auto space-y-6 animate-pulse relative pb-10 p-8">
                 <div className="h-16 bg-slate-100 rounded-lg mb-8"></div>
@@ -426,7 +442,10 @@ export default function ProfilePage() {
 
             <div className={`transition-opacity duration-300 ${previewRole === 'enterprise' ? 'opacity-100 block' : 'hidden'}`}>
                 <div id="profile-form-enterprise">
-                    <EnterpriseProfileForm />
+                    <EnterpriseProfileForm
+                        key={`enterprise-${profileEditorRevision}`}
+                        editor={profileEditor.role === 'enterprise' ? profileEditor : null}
+                    />
                 </div>
             </div>
 

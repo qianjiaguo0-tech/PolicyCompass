@@ -45,6 +45,39 @@ from llm_policy_utils import (
 DEFAULT_INPUT = ROOT / "data" / "policies" / "policy_candidates.jsonl"
 DEFAULT_DECISION_LOG = ROOT / "data" / "policies" / "llm_policy_decisions.jsonl"
 
+RESEARCH_COMMISSION_PATTERNS = [
+    "研究课题征集",
+    "课题征集",
+    "委托研究",
+    "课题承担",
+    "承担课题",
+    "课题申报",
+]
+
+PRODUCT_SCOPE_KEYWORDS = [
+    "企业",
+    "中小企业",
+    "小微企业",
+    "市场主体",
+    "园区",
+    "高新区",
+    "开发区",
+    "产业园",
+    "企业服务",
+    "政策兑现",
+    "惠企",
+    "OPC",
+    "专精特新",
+    "高新技术企业",
+    "科技型中小企业",
+    "制造业",
+    "工业",
+    "软件",
+    "人工智能",
+    "算力",
+    "智能网联汽车",
+]
+
 
 class PolicyDecision(BaseModel):
     is_application_policy: bool = Field(description="Whether this is a policy that can be applied for.")
@@ -98,6 +131,41 @@ def dedupe_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return unique
 
 
+def row_text(row: dict[str, Any]) -> str:
+    return "\n".join(
+        [
+            str(row.get("title") or ""),
+            str(row.get("applicable_target") or ""),
+            str(row.get("support_domain") or ""),
+            str(row.get("policy_type") or ""),
+            compact_text(row.get("original_text") or "", max_chars=5000),
+        ]
+    )
+
+
+def hard_reject_reason(row: dict[str, Any]) -> str | None:
+    text = row_text(row)
+    has_research_commission = any(keyword in text for keyword in RESEARCH_COMMISSION_PATTERNS)
+
+    if has_research_commission:
+        return "研究课题征集/委托研究类公告，不属于企业、园区或 OPC 可申报扶持政策。"
+
+    return None
+
+
+def has_product_scope(row: dict[str, Any], decision: PolicyDecision) -> bool:
+    text = row_text(row)
+    classification = decision.classification if isinstance(decision.classification, dict) else {}
+    roles = classification.get("target_roles") or []
+    if isinstance(roles, str):
+        roles = [roles]
+
+    if any(role in {"enterprise", "park", "opc"} for role in roles):
+        return True
+
+    return any(keyword in text for keyword in PRODUCT_SCOPE_KEYWORDS)
+
+
 def build_prompt(row: dict[str, Any]) -> list[dict[str, str]]:
     output_schema = {
         "is_application_policy": "boolean; true only when enterprises, talents, parks or institutions can actively apply/declare/register/enter a list/get support.",
@@ -111,6 +179,9 @@ def build_prompt(row: dict[str, Any]) -> list[dict[str, str]]:
             "eligible_regions": ["regions"],
             "industries": ["industries"],
             "is_opc_like": "boolean when it is clearly related to an industrial park or one-stop policy service",
+            "target_roles": ["enterprise|park|opc|talent|institution"],
+            "professional_relevance": "high/medium/low; high means relevant to enterprise, park or OPC service products",
+            "source_department": "科技/经信/发改/财政/人社/园区/其他|null",
         },
         "support_details": {
             "support_method": "资金补贴/奖励/测试准入/资质认定/贷款贴息/场景开放/其他|null",
@@ -160,6 +231,8 @@ def build_prompt(row: dict[str, Any]) -> list[dict[str, str]]:
             "materials": "short quote showing materials",
         },
     }
+    crawler_application_info = row.get("application_info") or {}
+    crawler_classification = row.get("classification") or {}
     user_payload = {
         "title": row.get("title"),
         "region": row.get("region"),
@@ -168,6 +241,17 @@ def build_prompt(row: dict[str, Any]) -> list[dict[str, str]]:
         "official_url": row.get("official_url"),
         "publish_date": str(row.get("publish_date") or ""),
         "crawler_application_hint": (row.get("application_info") or {}).get("is_application_policy"),
+        "source_metadata": {
+            "source_name": crawler_classification.get("source_name"),
+            "source_department": crawler_classification.get("source_department"),
+            "source_priority": crawler_classification.get("source_priority"),
+            "source_target_roles": crawler_classification.get("source_target_roles"),
+        },
+        "crawler_extracted": {
+            "apply_channels": crawler_application_info.get("apply_channels", []),
+            "apply_url_candidates": crawler_application_info.get("apply_url_candidates", [])[:5],
+            "attachments": crawler_application_info.get("attachments", [])[:8],
+        },
         "original_text": compact_text(row.get("original_text") or ""),
     }
     return [
@@ -175,8 +259,11 @@ def build_prompt(row: dict[str, Any]) -> list[dict[str, str]]:
             "role": "system",
             "content": (
                 "你是政策数据入库质检与结构化专家。只依据用户提供的网页标题和正文判断，不能编造。"
+                "项目面向企业、园区和 OPC（一站式政策/企业服务）产品，优先保留这三类客户真正可用的政策。"
                 "接受标准：这是企业、人才、园区或机构可以主动申报、申请、认定、入库、揭榜、征集、获得补贴/奖励/资质/场景/服务的政策。"
+                "关键限制：研究课题征集、委托研究、课题承担单位遴选、政府购买研究服务，即使标题里有“申报/征集”，也不属于企业政策匹配产品的可申报扶持政策，除非正文明确给企业发放补贴、奖励、资助、贴息或资质认定。"
                 "排除标准：新闻报道、政策解读、结果或名单公示、纯规划/意见/行动方案且没有申报动作、招投标采购、处罚、人事任免、统计公报、网页导航。"
+                "如果政策虽然可申报，但与企业、园区、OPC 服务明显无关，应降低 professional_relevance，并在 reject_reason 或 missing_fields 中说明。"
                 "如果不是可申报政策，is_application_policy=false，并说明 reject_reason。"
                 "输出必须是严格 JSON，不要 Markdown。"
             ),
@@ -213,6 +300,7 @@ def build_import_record(row: dict[str, Any], decision: PolicyDecision) -> dict[s
             "llm_filter_missing_fields": data["missing_fields"],
             "llm_filter_evidence": data["evidence"],
             "llm_filter_reject_reason": data["reject_reason"],
+            "llm_filter_scope": "enterprise_park_opc",
         }
     )
 
@@ -330,6 +418,12 @@ def main() -> None:
     print(f"[start] candidates={len(rows)} model={model} min_confidence={args.min_confidence}")
     for index, row in enumerate(rows, start=1):
         print(f"[candidate {index}/{len(rows)}] {row.get('title')}")
+        hard_reason = hard_reject_reason(row)
+        if hard_reason:
+            rejected += 1
+            print(f"[reject-hard] {hard_reason}")
+            continue
+
         try:
             decision = judge_candidate(client, model, row)
         except (ValidationError, json.JSONDecodeError) as exc:
@@ -341,11 +435,23 @@ def main() -> None:
             print(f"[error] LLM request failed: {exc}")
             continue
 
-        passed = decision.is_application_policy and decision.confidence >= args.min_confidence
+        professional_relevance = str(decision.classification.get("professional_relevance", "")).lower()
+        scope_passed = has_product_scope(row, decision)
+        passed = (
+            decision.is_application_policy
+            and decision.confidence >= args.min_confidence
+            and professional_relevance != "low"
+            and scope_passed
+        )
         append_decision(decision_log, row, decision, "accepted" if passed else "rejected")
         if not passed:
             rejected += 1
-            reason = decision.reject_reason or f"confidence={decision.confidence:.2f}"
+            reason = (
+                decision.reject_reason
+                or ("professional_relevance=low" if professional_relevance == "low" else None)
+                or ("not in enterprise/park/OPC scope" if not scope_passed else None)
+                or f"confidence={decision.confidence:.2f}"
+            )
             print(f"[reject] {reason}")
             continue
 

@@ -27,6 +27,7 @@ interface EnterpriseApi {
     ai_compliance: Record<string, unknown> | null;
     general_compliance: Record<string, unknown> | null;
     opc_info: Record<string, unknown> | null;
+    policy_history: Record<string, unknown> | null;
     completeness_score: number;
 }
 
@@ -329,6 +330,7 @@ export const ProfileService = {
                     { key: 'ai_compliance', label: 'AI合规 JSON', value: toJsonText(e.ai_compliance) },
                     { key: 'general_compliance', label: '通用合规 JSON', value: toJsonText(e.general_compliance) },
                     { key: 'opc_info', label: 'OPC信息 JSON', value: toJsonText(e.opc_info) },
+                    { key: 'policy_history', label: '企业成果与历史荣誉 JSON', value: toJsonText(e.policy_history) },
                 ],
             };
         }

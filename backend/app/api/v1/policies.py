@@ -1,5 +1,6 @@
 from uuid import uuid4
 import asyncio
+from copy import deepcopy
 import hashlib
 import math
 
@@ -13,15 +14,149 @@ from app.core.database import get_db
 from app.core.config import settings
 from app.core.security import get_current_user
 from app.models.favorite import Favorite
+from app.models.material import Material
 from app.models.policy import Policy
 from app.models.policy_embedding import PolicyEmbedding
 from app.models.policy_relationship import PolicyRelationship
 from app.models.user import User
 from app.schemas.common import AnyResponseModel, PaginatedData, ResponseModel
 from app.schemas.policy import PolicyCreate, PolicyListItem, PolicyResponse
+from app.services.material_group_review import build_material_group_review
 from app.utils.policy_cleaning import clean_policy_text, clean_policy_title
 
 router = APIRouter()
+
+
+MATERIAL_TEMPLATE_KEYS = {
+    "official_required": ["official_required", "officialRequired", "required_materials", "requiredMaterials"],
+    "official_conditional": ["official_conditional", "officialConditional", "conditional_required_materials", "conditionalRequiredMaterials"],
+    "official_optional": ["official_optional", "officialOptional", "conditional_materials", "optional_materials", "optionalMaterials"],
+    "official_supplementary": ["official_supplementary", "officialSupplementary", "official_assets", "officialAssets"],
+    "ai_supplementary": ["ai_supplementary", "aiSupplementary", "supplementary_materials", "ai_suggestions"],
+    "application_template": ["templates"],
+}
+
+
+def _normalize_material_template_name(value: str | None) -> str:
+    return "".join(str(value or "").split())
+
+
+def _merge_uploaded_materials(
+    materials_required: dict | None,
+    uploaded_by_template_id: dict[str, list[Material]],
+    uploaded_by_template_name: dict[str, list[Material]] | None = None,
+) -> dict | None:
+    if not isinstance(materials_required, dict) or (not uploaded_by_template_id and not uploaded_by_template_name):
+        return materials_required
+
+    merged = deepcopy(materials_required)
+    uploaded_by_template_name = uploaded_by_template_name or {}
+    for category, keys in MATERIAL_TEMPLATE_KEYS.items():
+        row_count = 0
+        for key in keys:
+            rows = merged.get(key)
+            if not isinstance(rows, list):
+                continue
+            for index, raw in enumerate(rows):
+                if isinstance(raw, dict):
+                    item = raw
+                else:
+                    item = {"name": str(raw)}
+                    rows[index] = item
+
+                template_id = str(item.get("id") or f"{category}-{row_count + index + 1}")
+                template_name = str(item.get("name") or item.get("title") or item.get("description") or "")
+                uploaded_group = uploaded_by_template_id.get(template_id) or uploaded_by_template_name.get(_normalize_material_template_name(template_name)) or []
+                if not uploaded_group:
+                    continue
+                ordered_group = _sort_template_materials(uploaded_group)
+                group_review = build_material_group_review(ordered_group, template_name)
+                review_status = group_review.get("status") or _material_group_review_status(ordered_group)
+                uploaded = _select_group_primary_material(ordered_group, review_status)
+                file_names = [material.file_name for material in ordered_group if material.file_name]
+                material_ids = [material.id for material in ordered_group if material.id]
+                display_file_name = (
+                    f"{file_names[0]} 等 {len(file_names)} 个文件"
+                    if len(file_names) > 1
+                    else (file_names[0] if file_names else uploaded.file_name)
+                )
+
+                extracted = uploaded.extracted_data if isinstance(uploaded.extracted_data, dict) else {}
+                item["id"] = template_id
+                item["uploaded_material_id"] = uploaded.id
+                item["uploaded_file_name"] = display_file_name
+                item["uploaded_material_ids"] = material_ids
+                item["uploaded_file_names"] = file_names
+                item["uploaded_file_count"] = len(ordered_group)
+                item["review_status"] = review_status
+                item["parse_status"] = extracted.get("parse_status")
+                item["parse_message"] = extracted.get("parse_message")
+                item["ocr_status"] = extracted.get("ocr_status")
+                if group_review.get("reason"):
+                    item["review_reason"] = group_review["reason"]
+                elif isinstance(uploaded.review_detail, dict):
+                    item["review_reason"] = uploaded.review_detail.get("reason") or uploaded.review_detail.get("parse_message")
+                if len(ordered_group) > 1 and not item.get("review_reason"):
+                    item["review_reason"] = f"已上传 {len(ordered_group)} 个文件：{'、'.join(file_names[:3])}"
+                if review_status == "passed":
+                    item["status"] = "ready"
+                elif review_status in {"reviewing", "ocr_processing"}:
+                    item["status"] = "pending"
+                else:
+                    item["status"] = "missing"
+            row_count += len(rows)
+    return merged
+
+
+def _material_review_priority(material: Material) -> int:
+    status = material.review_status or "uploaded"
+    if status == "passed":
+        return 4
+    if status in {"reviewing", "ocr_processing"}:
+        return 3
+    if status == "failed":
+        return 1
+    return 2
+
+
+def _material_sort_time(material: Material):
+    return getattr(material, "updated_at", None) or material.created_at
+
+
+def _material_sort_timestamp(material: Material) -> float:
+    sort_time = _material_sort_time(material)
+    return sort_time.timestamp() if sort_time else 0.0
+
+
+def _sort_template_materials(materials: list[Material]) -> list[Material]:
+    return sorted(
+        materials,
+        key=lambda material: (
+            _material_review_priority(material),
+            _material_sort_timestamp(material),
+        ),
+        reverse=True,
+    )
+
+
+def _material_group_review_status(materials: list[Material]) -> str:
+    statuses = [material.review_status or "uploaded" for material in materials]
+    if "ocr_processing" in statuses:
+        return "ocr_processing"
+    if "reviewing" in statuses:
+        return "reviewing"
+    if "passed" in statuses:
+        return "passed"
+    if "failed" in statuses:
+        return "failed"
+    return "uploaded"
+
+
+def _select_group_primary_material(materials: list[Material], review_status: str) -> Material:
+    for material in materials:
+        if (material.review_status or "uploaded") == review_status:
+            return material
+    return materials[0]
 
 
 def _apply_policy_filters(
@@ -369,6 +504,24 @@ async def get_policy(
     fav = (
         await db.execute(select(Favorite.id).where(Favorite.user_id == current_user.id, Favorite.policy_id == policy_id))
     ).scalar_one_or_none()
+    uploaded_materials = (
+        await db.execute(select(Material).where(Material.user_id == current_user.id))
+    ).scalars().all()
+    uploaded_by_template_id: dict[str, list[Material]] = {}
+    uploaded_by_template_name: dict[str, list[Material]] = {}
+    for material in uploaded_materials:
+        extracted = material.extracted_data if isinstance(material.extracted_data, dict) else {}
+        if extracted.get("policy_id") != policy_id:
+            continue
+        template_id = extracted.get("material_template_id")
+        if template_id:
+            uploaded_by_template_id.setdefault(str(template_id), []).append(material)
+        official = extracted.get("official_material") if isinstance(extracted.get("official_material"), dict) else {}
+        template_name = extracted.get("material_template_name") or official.get("name")
+        template_name_key = _normalize_material_template_name(str(template_name or ""))
+        if template_name_key:
+            uploaded_by_template_name.setdefault(template_name_key, []).append(material)
+    materials_required = _merge_uploaded_materials(policy.materials_required, uploaded_by_template_id, uploaded_by_template_name)
     payload = PolicyResponse(
         id=policy.id,
         title=clean_policy_title(policy.title, policy.original_text),
@@ -391,7 +544,7 @@ async def get_policy(
         application_info=policy.application_info,
         conditions=policy.conditions,
         prerequisites=policy.prerequisites,
-        materials_required=policy.materials_required,
+        materials_required=materials_required,
         review_status=policy.review_status,
         original_text=clean_policy_text(policy.original_text),
         interpretation=clean_policy_text(policy.interpretation),

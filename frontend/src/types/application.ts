@@ -47,7 +47,7 @@ export interface ApplicationRecord {
 export type MaterialCategory = 'license' | 'finance' | 'qualification' | 'ip' | 'personnel' | 'project';
 export type MaterialStatus = 'valid' | 'expiring' | 'expired';
 
-export type MaterialReviewStatus = 'none' | 'reviewing' | 'passed' | 'failed';
+export type MaterialReviewStatus = 'none' | 'reviewing' | 'ocr_processing' | 'passed' | 'failed';
 
 export interface MaterialItem {
     id: string;
@@ -70,6 +70,7 @@ export interface MaterialReviewStatusData {
     id: string;
     reviewStatus: MaterialReviewStatus;
     reviewDetail?: Record<string, unknown>;
+    extractedData?: Record<string, unknown>;
     fileName: string;
 }
 
@@ -96,16 +97,87 @@ export interface AchievementItem {
 export type PackageStatus = 'drafting' | 'ai_reviewing' | 'expert_reviewing' | 'ready' | 'exported';
 
 export interface ChecklistItem {
+    id?: string;
     name: string;
+    category?: string;
     status: 'ready' | 'missing' | 'warning';
     source?: string;
     note?: string;
+    uploadedMaterialIds?: string[];
+    uploadedFileNames?: string[];
+    uploadedFileCount?: number;
 }
 
 export interface PreReviewReport {
     errors: string[];
     warnings: string[];
     suggestions: string[];
+}
+
+export interface GeneratedFormFile {
+    name: string;
+    fileId: string;
+    fileType: string;
+    downloadUrl: string;
+    localPath?: string | null;
+    variant?: 'submit' | 'review' | 'report' | string | null;
+}
+
+export interface AgentExecutionItem {
+    name: string;
+    status: string;
+    summary?: string;
+}
+
+export interface AgentBatchReport {
+    batchName: string;
+    status: string;
+    summary?: string;
+    risks?: string[];
+    nextQuestions?: string[];
+    fieldCount?: number;
+}
+
+export interface FilledFormField {
+    targetId?: string;
+    fieldLabel: string;
+    action?: string;
+    value?: string;
+    sourceType?: string;
+    sourceName?: string;
+    sourceMaterialId?: string;
+    sourceMaterialFileName?: string;
+    evidence?: string;
+    confidence?: number;
+    reviewReason?: string;
+    feedbackStatus?: string;
+    feedbackNote?: string;
+    insertedImagesCount?: number;
+}
+
+export interface FilledApplicationForm {
+    templateTitle: string;
+    templateRole: string;
+    status: string;
+    message: string;
+    filledFieldsCount: number;
+    pendingFieldsCount: number;
+    agentMode?: string | null;
+    confidence?: number | null;
+    generatedAt?: string | null;
+    generatedFiles: GeneratedFormFile[];
+    agents?: AgentExecutionItem[];
+    batchReports?: AgentBatchReport[];
+    filledFields?: FilledFormField[];
+    pendingFields?: FilledFormField[];
+    placeholderFields?: FilledFormField[];
+    skippedFields?: FilledFormField[];
+    imageTargets?: FilledFormField[];
+    fieldEvidenceMatrix?: unknown;
+    risks?: string[];
+    nextQuestions?: string[];
+    llmError?: string;
+    testDraft?: boolean;
 }
 
 export interface MaterialPackage {
@@ -135,6 +207,9 @@ export interface MaterialDetailData {
     agency: string;
     completeness: number;            // 0-100 材料完整度
     checklist: ChecklistItem[];
+    generatedFormFiles?: GeneratedFormFile[];
+    filledForms?: FilledApplicationForm[];
+    testDraft?: boolean;
     generatedDocuments?: Array<{
         name: string;
         content: string;

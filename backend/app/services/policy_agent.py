@@ -12,6 +12,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.models.application import Application
 from app.models.chat import ChatMessage, ChatSession
 from app.models.enterprise import Enterprise
 from app.models.knowledge_graph import GraphEdge, GraphNode
@@ -20,6 +21,7 @@ from app.models.match_result import MatchResult
 from app.models.policy import Policy
 from app.models.user import User
 from app.services.matching_analysis import MatchingAnalysisError, build_gap_analysis, build_growth_path
+from app.services.region_match import extract_enterprise_regions, policy_region_allows, policy_region_gate
 
 
 RELATION_LABELS = {
@@ -74,11 +76,49 @@ AVAILABLE_AGENT_TOOLS = {
     "knowledge_graph": "读取候选政策在知识图谱中的关系",
 }
 
+INTERNAL_REQUIREMENT_LABELS = {
+    "application_form": "申报表模板或官网填报申请表",
+    "application_template": "申报表模板或官网填报申请表",
+    "summary_table": "汇总表模板或官网填报表",
+    "commitment_letter": "承诺书模板",
+}
+
+INTERNAL_REQUIREMENT_PLACEHOLDERS = {
+    "official_explicit",
+    "official_text",
+    "official_attachment",
+    "official_required",
+    "official_conditional",
+    "official_optional",
+    "official_supplementary",
+    "application_template",
+    "required_material",
+    "material",
+}
+
 
 def _as_text(value: Any) -> str:
     if value is None:
         return ""
     return str(value).strip()
+
+
+def _as_dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _internal_requirement_key(value: str) -> str:
+    return re.sub(r"[\s-]+", "_", value or "").strip().lower()
+
+
+def _humanize_requirement_text(value: str) -> str:
+    key = _internal_requirement_key(value)
+    return INTERNAL_REQUIREMENT_LABELS.get(key, value)
+
+
+def _is_internal_requirement_placeholder(value: str) -> bool:
+    key = _internal_requirement_key(value)
+    return key in INTERNAL_REQUIREMENT_PLACEHOLDERS and key not in INTERNAL_REQUIREMENT_LABELS
 
 
 def _compact_json_text(value: Any, max_len: int = 120) -> str:
@@ -243,6 +283,909 @@ def _material_evidence(materials: list[Material]) -> list[str]:
         for key in ("normalized_terms", "achievements", "qualifications", "compliance", "technologies"):
             evidence.extend(_collect_strings(data.get(key), limit=6))
     return _unique(evidence)[:12]
+
+
+def _is_form_template_requirement(text: str) -> bool:
+    normalized = re.sub(r"\s+", "", text or "")
+    key = _internal_requirement_key(text)
+    if key in {"application_form", "application_template", "summary_table"}:
+        return True
+    return bool(re.search(r"申请表|申报表|网报|网上填报|在线打印|打印并报送", normalized))
+
+
+def _normalize_match_text(text: str) -> str:
+    return re.sub(r"[\s\W_]+", "", text or "", flags=re.U).lower()
+
+
+def _material_source_rows(materials: list[Material]) -> list[tuple[str, str]]:
+    rows: list[tuple[str, str]] = []
+    for material in materials:
+        label = _as_text(material.material_type or material.file_name or material.category)
+        parts = [
+            _as_text(material.file_name),
+            _as_text(material.material_type),
+            _as_text(material.category),
+        ]
+        data = material.extracted_data if isinstance(material.extracted_data, dict) else {}
+        for key in ("normalized_terms", "achievements", "qualifications", "compliance", "technologies"):
+            parts.extend(_collect_strings(data.get(key), limit=10))
+        search_text = " ".join(part for part in parts if part)
+        if label or search_text:
+            rows.append((label or search_text[:30], search_text))
+    return rows
+
+
+def _material_source_detail_rows(materials: list[Material]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for material in materials:
+        data = material.extracted_data if isinstance(material.extracted_data, dict) else {}
+        evidence_terms: list[str] = []
+        for key in ("normalized_terms", "achievements", "qualifications", "compliance", "technologies"):
+            evidence_terms.extend(_collect_strings(data.get(key), limit=10))
+        parts = [
+            _as_text(material.file_name),
+            _as_text(material.material_type),
+            _as_text(material.category),
+            _as_text(material.ocr_content)[:500],
+            *evidence_terms,
+            json.dumps(data.get("official_material"), ensure_ascii=False) if isinstance(data.get("official_material"), dict) else "",
+        ]
+        rows.append(
+            {
+                "material_id": material.id,
+                "file_name": material.file_name,
+                "source_name": _as_text(material.material_type or material.file_name or material.category),
+                "material_type": material.material_type,
+                "category": material.category,
+                "review_status": material.review_status or "none",
+                "official_material": data.get("official_material") if isinstance(data.get("official_material"), dict) else None,
+                "evidence_terms": _unique(evidence_terms)[:8],
+                "search_text": " ".join(part for part in parts if part),
+            }
+        )
+    return rows
+
+
+def _best_material_match(requirement: str, material_rows: list[tuple[str, str]]) -> str:
+    req = _normalize_match_text(requirement)
+    if len(req) < 2:
+        return ""
+    for label, search_text in material_rows:
+        haystack = _normalize_match_text(search_text)
+        label_key = _normalize_match_text(label)
+        if not haystack:
+            continue
+        if req in haystack or (label_key and label_key in req):
+            return label
+        # Common material names are often longer than uploaded file labels. Let
+        # a few strong keywords prove coverage without asking the user to upload
+        # the same certificate twice.
+        strong_terms = [
+            term
+            for term in ("营业执照", "社保", "审计", "财务", "研发", "专精特新", "自测", "信用", "承诺", "LOGO", "logo", "照片", "图片", "经营场所", "产品")
+            if term in requirement
+        ]
+        if strong_terms and any(term in search_text for term in strong_terms):
+            return label
+    return ""
+
+
+def _best_material_detail_match(requirement: str, material_rows: list[dict[str, Any]]) -> dict[str, Any] | None:
+    req = _normalize_match_text(requirement)
+    if len(req) < 2:
+        return None
+    strong_terms = [
+        term
+        for term in ("营业执照", "社保", "审计", "财务", "研发", "专精特新", "自测", "信用", "承诺", "LOGO", "logo", "照片", "图片", "经营场所", "产品")
+        if term in requirement
+    ]
+    for row in material_rows:
+        search_text = _as_text(row.get("search_text"))
+        haystack = _normalize_match_text(search_text)
+        label_key = _normalize_match_text(_as_text(row.get("source_name") or row.get("file_name")))
+        official = row.get("official_material") if isinstance(row.get("official_material"), dict) else {}
+        official_name = _normalize_match_text(_as_text(official.get("name")))
+        if req and (req in haystack or (label_key and label_key in req) or (official_name and (official_name in req or req in official_name))):
+            return row
+        if strong_terms and any(term in search_text for term in strong_terms):
+            return row
+    return None
+
+
+def _classify_material_requirements(
+    requirements: list[str],
+    materials: list[Material],
+) -> tuple[list[str], list[str], list[str]]:
+    material_rows = _material_source_rows(materials)
+    covered_rows: list[str] = []
+    missing_rows: list[str] = []
+    form_rows: list[str] = []
+
+    for requirement in _unique([_as_text(item) for item in requirements if _as_text(item)]):
+        if _is_internal_requirement_placeholder(requirement):
+            continue
+        requirement = _humanize_requirement_text(requirement)
+        if _is_form_template_requirement(requirement):
+            form_rows.append(f"{requirement}：属于申报表/网报流程项，通常由系统生成或官网填报，不建议当作上传材料。")
+            continue
+        matched = _best_material_match(requirement, material_rows)
+        if matched:
+            covered_rows.append(f"{requirement}：可用已上传材料佐证（{matched}）。")
+        else:
+            missing_rows.append(f"{requirement}：需要上传或整理对应证明材料。")
+
+    return _unique(covered_rows), _unique(missing_rows), _unique(form_rows)
+
+
+def _policy_material_requirements_for_matrix(recommendations: list[dict], gap_analysis: dict | None) -> list[str]:
+    requirements = _gap_analysis_policy_materials(gap_analysis)
+    if not requirements and recommendations:
+        requirements = [_as_text(item) for item in recommendations[0].get("required_materials") or [] if _as_text(item)]
+    cleaned: list[str] = []
+    for requirement in requirements:
+        if _is_internal_requirement_placeholder(requirement):
+            continue
+        text = _humanize_requirement_text(requirement)
+        if text:
+            cleaned.append(text)
+    return _unique(cleaned)[:12]
+
+
+MATERIAL_GAP_CATEGORY_META = {
+    "qualification": {
+        "label": "资格/前提材料",
+        "description": "证明企业是否具备申报资格或满足政策前置条件。",
+        "priority": 1,
+    },
+    "required": {
+        "label": "官方必交材料",
+        "description": "政策材料清单中明确要求上传或整理的申报材料。",
+        "priority": 2,
+    },
+    "field_evidence": {
+        "label": "申请表字段佐证",
+        "description": "申请表字段缺少来源依据时，需要补充的证明材料。",
+        "priority": 3,
+    },
+    "conditional": {
+        "label": "条件/附加材料",
+        "description": "按企业情况、加分项或专项要求补充的材料。",
+        "priority": 4,
+    },
+}
+
+
+def _material_gap_category(requirement: str, *, source: str = "", item_type: str = "") -> str:
+    text = re.sub(r"\s+", "", requirement or "")
+    if source == "field_evidence":
+        return "field_evidence"
+    if item_type == "condition":
+        return "qualification"
+    if re.search(r"登记注册|独立法人|营业执照|统一社会信用|信用代码|企业登记|住所|注册地址|法定代表人", text):
+        return "qualification"
+    if re.search(r"中小企业|规模|从业|员工|职工|社保|参保|专精特新|自测|工信部|企业服务云", text):
+        return "qualification"
+    if re.search(r"信用中国|企业信用|失信|异常名录|违法|违规|安全|质量|环保|环境|污染|偷漏税|合规", text):
+        return "qualification"
+    if re.search(r"附加|补充|可选|如有|若有|融资|贷款|投资|股权|知识产权|专利|软著|商标|认证|资质|荣誉|标准|备案|许可证", text):
+        return "conditional"
+    if re.search(r"合同|客户|案例|市场|占有率|产品照片|经营场所|场地|厂房|LOGO|logo|图片|照片", text):
+        return "conditional"
+    return "required"
+
+
+def _gap_source_label(source: str) -> str:
+    if source == "field_evidence":
+        return "申请表字段"
+    if source == "condition":
+        return "资格/条件"
+    return "政策材料清单"
+
+
+def _build_material_gap_matrix(
+    *,
+    recommendations: list[dict],
+    evidence_matrix: dict | None,
+    field_evidence_matrix: dict | None,
+) -> dict | None:
+    top = recommendations[0] if recommendations else {}
+    gap_items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def add_gap(raw: dict[str, Any]) -> None:
+        requirement = _as_text(raw.get("requirement"))
+        if not requirement or _is_form_template_requirement(requirement):
+            return
+        category = _material_gap_category(
+            requirement,
+            source=_as_text(raw.get("source")),
+            item_type=_as_text(raw.get("item_type")),
+        )
+        meta = MATERIAL_GAP_CATEGORY_META.get(category, MATERIAL_GAP_CATEGORY_META["required"])
+        key = "|".join(
+            [
+                category,
+                requirement,
+                _as_text(raw.get("field_label")),
+                _as_text(raw.get("suggested_material")),
+            ]
+        )
+        if key in seen:
+            return
+        seen.add(key)
+        gap_items.append(
+            {
+                "id": raw.get("id") or f"gap-{len(gap_items) + 1}",
+                "category": category,
+                "category_label": meta["label"],
+                "priority": meta["priority"],
+                "source": _as_text(raw.get("source") or "policy_material"),
+                "source_label": _as_text(raw.get("source_label")) or _gap_source_label(_as_text(raw.get("source"))),
+                "requirement": requirement,
+                "status": _as_text(raw.get("status") or "missing"),
+                "status_label": _as_text(raw.get("status_label") or "需要上传/整理"),
+                "reason": _as_text(raw.get("reason")),
+                "suggested_material": _as_text(raw.get("suggested_material")),
+                "action": _as_text(raw.get("action")) or "上传对应证明材料，或在企业画像中补充能证明该项的结构化事实。",
+                "field_label": _as_text(raw.get("field_label")),
+                "target_id": raw.get("target_id"),
+                "matched_material_id": raw.get("matched_material_id"),
+                "matched_material_name": raw.get("matched_material_name"),
+            }
+        )
+
+    for item in (evidence_matrix or {}).get("items", []) if isinstance(evidence_matrix, dict) else []:
+        if not isinstance(item, dict):
+            continue
+        status = _as_text(item.get("status"))
+        item_type = _as_text(item.get("type"))
+        if status not in {"missing", "risk"}:
+            continue
+        add_gap(
+            {
+                "id": item.get("id"),
+                "source": "condition" if item_type == "condition" else "policy_material",
+                "item_type": item_type,
+                "requirement": item.get("requirement"),
+                "status": status,
+                "status_label": item.get("status_label"),
+                "reason": item.get("evidence") or item.get("status_label"),
+                "suggested_material": _suggest_material_for_field(_as_text(item.get("requirement")), _as_text(item.get("action"))),
+                "action": item.get("action"),
+                "matched_material_id": item.get("matched_material_id"),
+                "matched_material_name": item.get("matched_material_name"),
+            }
+        )
+
+    for item in (field_evidence_matrix or {}).get("items", []) if isinstance(field_evidence_matrix, dict) else []:
+        if not isinstance(item, dict):
+            continue
+        status = _as_text(item.get("status"))
+        feedback_status = _as_text(item.get("feedback_status"))
+        material_state = _as_text(item.get("material_state"))
+        if feedback_status == "not_required":
+            continue
+        if status not in {"missing", "needs_confirm"} and feedback_status != "source_wrong":
+            continue
+        requirement = _as_text(item.get("field_label"))
+        suggested_material = _as_text(item.get("suggested_material"))
+        if material_state.startswith("uploaded") and feedback_status != "source_wrong":
+            suggested_material = suggested_material or f"已找到候选材料：{_as_text(item.get('source_material_name') or item.get('source_name'))}，请核对能否作为该字段依据。"
+        add_gap(
+            {
+                "id": item.get("id"),
+                "source": "field_evidence",
+                "requirement": requirement,
+                "status": status or "missing",
+                "status_label": item.get("status_label"),
+                "reason": item.get("evidence"),
+                "suggested_material": suggested_material or _suggest_material_for_field(requirement, _as_text(item.get("evidence"))),
+                "action": item.get("action") or "补充该字段对应证明后重新执行智能填表。",
+                "field_label": item.get("field_label"),
+                "target_id": item.get("target_id"),
+                "matched_material_id": item.get("source_material_id"),
+                "matched_material_name": item.get("source_material_name") or item.get("source_name"),
+            }
+        )
+
+    gap_items.sort(key=lambda item: (int(item.get("priority") or 9), _as_text(item.get("requirement"))))
+    sections: list[dict[str, Any]] = []
+    for category, meta in MATERIAL_GAP_CATEGORY_META.items():
+        items = [item for item in gap_items if item.get("category") == category]
+        sections.append(
+            {
+                "category": category,
+                "label": meta["label"],
+                "description": meta["description"],
+                "priority": meta["priority"],
+                "count": len(items),
+                "items": items[:8],
+            }
+        )
+
+    summary = {
+        "total": len(gap_items),
+        "qualification": sum(1 for item in gap_items if item.get("category") == "qualification"),
+        "required": sum(1 for item in gap_items if item.get("category") == "required"),
+        "field_evidence": sum(1 for item in gap_items if item.get("category") == "field_evidence"),
+        "conditional": sum(1 for item in gap_items if item.get("category") == "conditional"),
+        "high_priority": sum(1 for item in gap_items if item.get("category") in {"qualification", "required"}),
+    }
+
+    matrix_policy_id = (evidence_matrix or {}).get("policy_id") if isinstance(evidence_matrix, dict) else None
+    matrix_policy_title = (evidence_matrix or {}).get("policy_title") if isinstance(evidence_matrix, dict) else None
+
+    return {
+        "policy_id": top.get("policy_id") or matrix_policy_id,
+        "policy_title": top.get("title") or matrix_policy_title,
+        "summary": summary,
+        "sections": sections,
+        "items": gap_items[:40],
+    }
+
+
+def _evidence_matrix(
+    *,
+    recommendations: list[dict],
+    materials: list[Material],
+    gap_analysis: dict | None,
+) -> dict:
+    top = recommendations[0] if recommendations else {}
+    material_rows = _material_source_detail_rows(materials)
+    requirements = _policy_material_requirements_for_matrix(recommendations, gap_analysis)
+    _, risk_rows = _gap_analysis_gap_rows(gap_analysis)
+
+    items: list[dict[str, Any]] = []
+    for index, requirement in enumerate(requirements, start=1):
+        if _is_internal_requirement_placeholder(requirement):
+            continue
+        requirement = _humanize_requirement_text(requirement)
+        if _is_form_template_requirement(requirement):
+            items.append(
+                {
+                    "id": f"material-{index}",
+                    "type": "form_flow",
+                    "requirement": requirement,
+                    "status": "form_flow",
+                    "status_label": "不是上传项",
+                    "matched_material_id": None,
+                    "matched_material_name": None,
+                    "evidence": "通常由系统生成、官网下载模板填写，或在官网申报后在线打印。",
+                    "confidence": 0.9,
+                    "action": "进入申报表智能填写或官网填报流程，不要作为企业证明材料重复上传。",
+                }
+            )
+            continue
+
+        matched = _best_material_detail_match(requirement, material_rows)
+        if matched:
+            evidence_terms = matched.get("evidence_terms") if isinstance(matched.get("evidence_terms"), list) else []
+            items.append(
+                {
+                    "id": f"material-{index}",
+                    "type": "material",
+                    "requirement": requirement,
+                    "status": "covered",
+                    "status_label": "已有佐证",
+                    "matched_material_id": matched.get("material_id"),
+                    "matched_material_name": matched.get("file_name") or matched.get("source_name"),
+                    "evidence": "；".join([_as_text(item) for item in evidence_terms[:3] if _as_text(item)])
+                    or _as_text(matched.get("source_name") or matched.get("file_name")),
+                    "confidence": 0.82,
+                    "action": "优先使用该材料作为填表和预审证据；若核验未通过，再补传更清晰版本。",
+                }
+            )
+        else:
+            items.append(
+                {
+                    "id": f"material-{index}",
+                    "type": "material",
+                    "requirement": requirement,
+                    "status": "missing",
+                    "status_label": "需要上传/整理",
+                    "matched_material_id": None,
+                    "matched_material_name": None,
+                    "evidence": "",
+                    "confidence": 0.65,
+                    "action": "上传对应证明材料，或在企业画像中补充能证明该项的结构化事实。",
+                }
+            )
+
+    for index, risk in enumerate(risk_rows[:6], start=1):
+        if risk.startswith("未识别到明确"):
+            continue
+        items.append(
+            {
+                "id": f"condition-{index}",
+                "type": "condition",
+                "requirement": risk,
+                "status": "risk",
+                "status_label": "需人工确认",
+                "matched_material_id": None,
+                "matched_material_name": None,
+                "evidence": "",
+                "confidence": 0.55,
+                "action": "这属于资格/条件判断，不一定通过上传单个材料解决；需要结合企业画像、承诺或主管部门证明复核。",
+            }
+        )
+
+    summary = {
+        "total": len(items),
+        "covered": sum(1 for item in items if item["status"] == "covered"),
+        "missing": sum(1 for item in items if item["status"] == "missing"),
+        "form_flow": sum(1 for item in items if item["status"] == "form_flow"),
+        "risk": sum(1 for item in items if item["status"] == "risk"),
+    }
+    return {
+        "policy_id": top.get("policy_id"),
+        "policy_title": top.get("title"),
+        "summary": summary,
+        "items": items[:24],
+    }
+
+
+async def _load_current_application(
+    db: AsyncSession,
+    *,
+    current_user: User,
+    enterprise: Enterprise | None,
+    recommendations: list[dict],
+    session_context: dict | None,
+) -> Application | None:
+    if not enterprise:
+        return None
+
+    session_context = session_context if isinstance(session_context, dict) else {}
+    application_id = _as_text(session_context.get("application_id"))
+    if application_id:
+        return (
+            await db.execute(
+                select(Application).where(
+                    Application.id == application_id,
+                    Application.user_id == current_user.id,
+                    Application.entity_id == enterprise.id,
+                    Application.entity_type == "enterprise",
+                )
+            )
+        ).scalar_one_or_none()
+
+    top = recommendations[0] if recommendations else {}
+    policy_id = _as_text(session_context.get("current_policy_id") or top.get("policy_id"))
+    if not policy_id:
+        return None
+
+    return (
+        await db.execute(
+            select(Application)
+            .where(
+                Application.user_id == current_user.id,
+                Application.entity_id == enterprise.id,
+                Application.entity_type == "enterprise",
+                Application.policy_id == policy_id,
+            )
+            .order_by(desc(Application.updated_at), desc(Application.created_at))
+        )
+    ).scalars().first()
+
+
+def _latest_filled_form(application: Application | None) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    if not application or not isinstance(application.material_package, dict):
+        return None, {}
+    rows = application.material_package.get("filled_forms")
+    if not isinstance(rows, list):
+        return None, {}
+    for row in reversed(rows):
+        if not isinstance(row, dict):
+            continue
+        report = row.get("evidence_report") if isinstance(row.get("evidence_report"), dict) else {}
+        return row, report
+    return None, {}
+
+
+def _field_label(row: dict[str, Any]) -> str:
+    return _as_text(row.get("field_label") or row.get("raw_label") or row.get("label") or "申请表字段")
+
+
+def _suggest_material_for_field(label: str, reason: str = "") -> str:
+    text = f"{label} {reason}"
+    if re.search(r"企业名称|统一社会信用代码|信用代码|营业执照|注册|住所|地址|法人|法定代表人|注册资本|成立", text):
+        return "上传营业执照或企业登记信息凭证；若已上传，请确认 OCR/核验结果可读。"
+    if re.search(r"社保|员工|职工|从业|人数|参保|研发人员", text):
+        return "上传社保缴纳证明、员工花名册或从业/研发人员统计证明。"
+    if re.search(r"财务|报表|审计|收入|利润|纳税|税控|资产|负债|研发费用|研发投入|加计扣除|A107012", text):
+        return "上传近三年财务报表、上年度审计报告、研发费用加计扣除明细表（A107012）或最近一期财务报表。"
+    if re.search(r"知识产权|专利|软著|商标|著作权", text):
+        return "上传知识产权证书、专利/软著清单或相关权属证明。"
+    if re.search(r"产品|服务|主营|主导|细分市场|市场占有|客户|案例|项目", text):
+        return "上传主营产品说明、项目介绍、客户案例、合同/验收材料或市场占有率证明。"
+    if re.search(r"LOGO|logo|照片|图片|经营场所|办公场所|厂房|场地", text):
+        return "上传企业 LOGO、经营场所照片、主导产品照片或网页截图。"
+    if re.search(r"质量|安全|环保|环境|污染|偷漏税|违法|违规|信用|异常|失信", text):
+        return "通常可用合规经营承诺、信用查询结果或主管部门证明佐证；官方另有要求时再补专项证明。"
+    if re.search(r"承诺|声明|真实性|盖章", text):
+        return "上传真实性声明、承诺书或按官方模板盖章后的文件。"
+    return "上传能证明该字段事实的对应材料，或先在企业画像中补充结构化信息。"
+
+
+def _material_status_label(status: str) -> str:
+    if status == "passed":
+        return "已核验"
+    if status in {"reviewing", "ocr_processing"}:
+        return "核验中"
+    if status in {"failed", "rejected"}:
+        return "核验未通过"
+    if status in {"uploaded", "none", ""}:
+        return "已上传待核验"
+    return status
+
+
+def _field_material_candidate(
+    label: str,
+    reason: str,
+    material_rows: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    search_text = " ".join(part for part in [label, reason, _suggest_material_for_field(label, reason)] if part)
+    return _best_material_detail_match(search_text, material_rows) or _best_material_detail_match(label, material_rows)
+
+
+def _apply_material_candidate(
+    item: dict[str, Any],
+    candidate: dict[str, Any] | None,
+    *,
+    missing_hint: str,
+) -> dict[str, Any]:
+    if not candidate:
+        item["material_state"] = "missing"
+        item["suggested_upload"] = True
+        return item
+
+    review_status = _as_text(candidate.get("review_status") or "none")
+    file_name = _as_text(candidate.get("file_name"))
+    source_name = _as_text(candidate.get("source_name") or file_name)
+    item["source_material_id"] = _as_text(candidate.get("material_id"))
+    item["source_material_name"] = source_name
+    item["source_material_file_name"] = file_name
+    item["source_material_status"] = review_status
+    item["source_material_status_label"] = _material_status_label(review_status)
+    item["source_evidence_terms"] = candidate.get("evidence_terms") if isinstance(candidate.get("evidence_terms"), list) else []
+    if not _as_text(item.get("source_name")):
+        item["source_name"] = source_name
+    if not _as_text(item.get("source_type")) or item.get("source_type") == "none":
+        item["source_type"] = "uploaded_material_candidate"
+
+    if review_status == "passed":
+        item["material_state"] = "uploaded_verified"
+        item["suggested_upload"] = False
+        item["suggested_material"] = ""
+        item["action"] = "已找到可用上传材料，请核对字段值和证据片段；确认无误后可作为填报依据。"
+    else:
+        item["material_state"] = "uploaded_unverified"
+        item["suggested_upload"] = False
+        item["suggested_material"] = f"已找到候选材料：{source_name or file_name}；请核对是否能证明该字段，必要时重新核验或补传更清晰材料。"
+        item["action"] = "先核对候选材料是否对应；若不对应，再按建议补传材料。"
+    if not _as_text(item.get("evidence")):
+        terms = item.get("source_evidence_terms") or []
+        item["evidence"] = "；".join(_as_text(term) for term in terms[:3] if _as_text(term)) or missing_hint
+    return item
+
+
+def _field_evidence_matrix(
+    *,
+    application: Application | None,
+    recommendations: list[dict],
+    materials: list[Material],
+) -> dict | None:
+    form, report = _latest_filled_form(application)
+    if not form:
+        return None
+
+    top = recommendations[0] if recommendations else {}
+    material_rows = _material_source_detail_rows(materials)
+    filled_rows = report.get("filled_fields") if isinstance(report.get("filled_fields"), list) else form.get("filled_fields")
+    confirm_rows = report.get("need_user_confirm_fields") if isinstance(report.get("need_user_confirm_fields"), list) else form.get("need_user_confirm_fields")
+    placeholder_rows = report.get("placeholder_fields") if isinstance(report.get("placeholder_fields"), list) else []
+    skipped_rows = report.get("skipped_fields") if isinstance(report.get("skipped_fields"), list) else []
+    unplanned_rows = report.get("unplanned_fields") if isinstance(report.get("unplanned_fields"), list) else []
+    pending_rows = report.get("pending_fields") if isinstance(report.get("pending_fields"), list) else []
+    raw_feedback_rows = application.material_package.get("field_evidence_feedback") if application and isinstance(application.material_package, dict) else []
+    feedback_rows = [row for row in raw_feedback_rows if isinstance(row, dict)] if isinstance(raw_feedback_rows, list) else []
+    latest_feedback_by_key: dict[str, dict[str, Any]] = {}
+    for row in feedback_rows:
+        for key in (_as_text(row.get("target_id")), _as_text(row.get("field_label"))):
+            if key:
+                latest_feedback_by_key[key] = row
+
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def add_item(item: dict[str, Any]) -> None:
+        key = "|".join(
+            [
+                _as_text(item.get("target_id")),
+                _as_text(item.get("field_label")),
+                _as_text(item.get("status")),
+                _as_text(item.get("value")),
+            ]
+        )
+        if key in seen:
+            return
+        seen.add(key)
+        feedback = None
+        for feedback_key in (_as_text(item.get("target_id")), _as_text(item.get("field_label"))):
+            if feedback_key and latest_feedback_by_key.get(feedback_key):
+                feedback = latest_feedback_by_key[feedback_key]
+                break
+        if feedback:
+            item["feedback_status"] = _as_text(feedback.get("status"))
+            item["feedback_note"] = _as_text(feedback.get("note"))
+            item["feedback_created_at"] = _as_text(feedback.get("created_at"))
+        items.append(item)
+
+    for index, row in enumerate(filled_rows if isinstance(filled_rows, list) else [], start=1):
+        if not isinstance(row, dict):
+            continue
+        label = _field_label(row)
+        action = _as_text(row.get("action"))
+        try:
+            inserted_images_count = int(row.get("inserted_images_count") or 0)
+        except (TypeError, ValueError):
+            inserted_images_count = 0
+        is_image = action == "insert_image" or inserted_images_count > 0
+        reason = _as_text(row.get("evidence") or row.get("source_name"))
+        item = {
+            "id": f"field-filled-{index}",
+            "target_id": row.get("target_id"),
+            "field_label": label,
+            "status": "image" if is_image else "located",
+            "status_label": "图片已定位" if is_image else "已定位来源",
+            "value": _as_text(row.get("value")),
+            "source_type": _as_text(row.get("source_type") or "none"),
+            "source_name": _as_text(row.get("source_name")),
+            "evidence": _as_text(row.get("evidence")),
+            "confidence": row.get("confidence") if isinstance(row.get("confidence"), (int, float)) else None,
+            "suggested_material": "",
+            "material_state": "",
+            "suggested_upload": False,
+            "action": "请核对该字段值、来源材料和证据片段；确认无误后可作为正式填报依据。",
+        }
+        candidate = _field_material_candidate(label, reason, material_rows)
+        if candidate:
+            item = _apply_material_candidate(item, candidate, missing_hint=reason)
+            if item.get("material_state") == "uploaded_unverified" and item.get("status") == "located":
+                item["status"] = "needs_confirm"
+                item["status_label"] = "来源待核验"
+        add_item(item)
+
+    pending_candidates: list[Any] = []
+    for rows in (confirm_rows, placeholder_rows, skipped_rows, unplanned_rows, pending_rows):
+        if isinstance(rows, list):
+            pending_candidates.extend(rows)
+
+    for index, row in enumerate(pending_candidates, start=1):
+        if not isinstance(row, dict):
+            continue
+        label = _field_label(row)
+        reason = _as_text(row.get("review_reason") or row.get("reason") or row.get("evidence"))
+        value = _as_text(row.get("value"))
+        status = "needs_confirm" if value and "待补充" not in value else "missing"
+        item = {
+            "id": f"field-pending-{index}",
+            "target_id": row.get("target_id"),
+            "field_label": label,
+            "status": status,
+            "status_label": "待用户确认" if status == "needs_confirm" else "缺少可填依据",
+            "value": value,
+            "source_type": _as_text(row.get("source_type") or "none"),
+            "source_name": _as_text(row.get("source_name")),
+            "evidence": reason,
+            "confidence": row.get("confidence") if isinstance(row.get("confidence"), (int, float)) else None,
+            "suggested_material": _suggest_material_for_field(label, reason),
+            "material_state": "missing",
+            "suggested_upload": True,
+            "action": "补充或确认该字段后重新执行智能填表。",
+        }
+        candidate = _field_material_candidate(label, reason, material_rows)
+        if candidate:
+            item["status"] = "needs_confirm"
+            item["status_label"] = "已有候选材料"
+            item = _apply_material_candidate(item, candidate, missing_hint=reason)
+        add_item(item)
+
+    form_analysis = _as_dict(report.get("form_analysis"))
+    image_targets = form_analysis.get("image_targets") if isinstance(form_analysis.get("image_targets"), list) else []
+    existing_item_keys = {
+        key
+        for item in items
+        for key in (_as_text(item.get("target_id")), _as_text(item.get("field_label")))
+        if key
+    }
+    for index, row in enumerate(image_targets, start=1):
+        if not isinstance(row, dict):
+            continue
+        label = _field_label(row)
+        target_id = _as_text(row.get("target_id"))
+        if (target_id and target_id in existing_item_keys) or (label and label in existing_item_keys):
+            continue
+        reason = _as_text(row.get("row_context"))
+        item = {
+            "id": f"field-image-missing-{index}",
+            "target_id": row.get("target_id"),
+            "field_label": label,
+            "status": "missing",
+            "status_label": "图片待上传",
+            "value": "",
+            "source_type": "none",
+            "source_name": "",
+            "evidence": reason,
+            "confidence": None,
+            "suggested_material": _suggest_material_for_field(label, reason),
+            "material_state": "missing",
+            "suggested_upload": True,
+            "action": "上传对应图片后重新执行智能填表，系统会优先插入到该字段。",
+        }
+        candidate = _field_material_candidate(label, reason, material_rows)
+        if candidate:
+            item["status"] = "needs_confirm"
+            item["status_label"] = "图片候选已上传"
+            item = _apply_material_candidate(item, candidate, missing_hint=reason)
+        add_item(item)
+
+    summary = {
+        "total": len(items),
+        "located": sum(1 for item in items if item["status"] in {"located", "image"}),
+        "missing": sum(1 for item in items if item["status"] == "missing"),
+        "needs_confirm": sum(1 for item in items if item["status"] == "needs_confirm"),
+        "image": sum(1 for item in items if item["status"] == "image"),
+        "uploaded_candidates": sum(1 for item in items if item.get("material_state") in {"uploaded_verified", "uploaded_unverified"}),
+    }
+    return {
+        "application_id": application.id if application else None,
+        "policy_id": top.get("policy_id") or (application.policy_id if application else None),
+        "policy_title": top.get("title"),
+        "template_title": _as_text(form.get("template_title")),
+        "message": _as_text(form.get("message")),
+        "summary": summary,
+        "feedback_count": len(feedback_rows),
+        "items": items[:80],
+    }
+
+
+POLICY_QUERY_KEYWORDS = [
+    "专精特新",
+    "小巨人",
+    "高新技术",
+    "科技型",
+    "创新型",
+    "中小企业",
+    "人工智能",
+    "智能网联",
+    "自动驾驶",
+    "数字化",
+    "首台套",
+    "研发",
+    "算力",
+    "软件",
+]
+
+REGION_QUERY_KEYWORDS = [
+    "上海",
+    "上海市",
+    "重庆",
+    "重庆市",
+    "北京",
+    "北京市",
+    "深圳",
+    "深圳市",
+    "苏州",
+    "苏州市",
+    "江苏",
+    "江苏省",
+]
+
+
+def _extract_policy_query_terms(message: str) -> list[str]:
+    text = _as_text(message)
+    if not text:
+        return []
+
+    terms: list[str] = []
+    for keyword in REGION_QUERY_KEYWORDS + POLICY_QUERY_KEYWORDS:
+        if keyword in text:
+            terms.append(keyword)
+
+    quoted = re.findall(r"[《「“\"]([^》」”\"]{2,80})[》」”\"]", text)
+    terms.extend(quoted)
+
+    # Keep the query narrow. Generic words like “政策/申报/材料” should not steer ranking.
+    generic = {
+        "政策",
+        "申报",
+        "申请",
+        "材料",
+        "资料",
+        "上传",
+        "办理",
+        "怎么",
+        "什么",
+        "哪些",
+    }
+    cleaned: list[str] = []
+    for term in _unique(terms):
+        item = term.strip()
+        if item in generic:
+            continue
+        # Prefer the shorter region token so “上海市” and “上海” do not double count.
+        if item.endswith("市") and item[:-1] in terms:
+            continue
+        if item.endswith("省") and item[:-1] in terms:
+            continue
+        cleaned.append(item)
+    return cleaned[:6]
+
+
+def _policy_search_text(policy: Policy) -> str:
+    parts = [
+        policy.title,
+        policy.policy_number,
+        policy.issuing_authority,
+        policy.region,
+        policy.level,
+        policy.policy_type,
+        policy.support_domain,
+        policy.applicable_target,
+        policy.department_category,
+        _compact_json_text(policy.classification, 400),
+        _compact_json_text(policy.conditions, 600),
+        _compact_json_text(policy.prerequisites, 600),
+        _compact_json_text(policy.materials_required, 600),
+        policy.original_text[:1200] if policy.original_text else "",
+        policy.interpretation[:800] if policy.interpretation else "",
+    ]
+    return "\n".join(_as_text(part) for part in parts if _as_text(part))
+
+
+def _policy_query_score(policy: Policy, terms: list[str]) -> int:
+    if not terms:
+        return 0
+
+    title = _as_text(policy.title)
+    region = _as_text(policy.region)
+    authority = _as_text(policy.issuing_authority)
+    full_text = _policy_search_text(policy)
+
+    matched: set[str] = set()
+    score = 0
+    for term in terms:
+        if term in title:
+            matched.add(term)
+            score += 12
+        elif term in region:
+            matched.add(term)
+            score += 8
+        elif term in authority:
+            matched.add(term)
+            score += 5
+        elif term in full_text:
+            matched.add(term)
+            score += 2
+
+    region_terms = [term for term in terms if term in REGION_QUERY_KEYWORDS]
+    if region_terms and not any(term in (region + title + authority + full_text) for term in region_terms):
+        return 0
+
+    # When the user names multiple concrete terms, require all of them. This prevents
+    # “上海专精特新” from falling back to unrelated high-score policies.
+    if len(terms) >= 2 and len(matched) < len(terms):
+        return 0
+    return score
+
+
+def _mark_targeted_recommendation(item: dict, terms: list[str]) -> dict:
+    reasons = item.get("reasons") if isinstance(item.get("reasons"), list) else []
+    reason = f"已根据你的问题关键词（{'、'.join(terms)}）锁定该政策。"
+    item["reasons"] = _unique([reason, *[str(x) for x in reasons]])[:4]
+    item["query_matched_keywords"] = terms
+    return item
 
 
 def _score_text(score: float | None) -> str:
@@ -434,43 +1377,181 @@ async def _load_enterprise_context(db: AsyncSession, current_user: User) -> tupl
     return enterprise, list(materials)
 
 
+def _enterprise_region_profile_text(enterprise: Enterprise) -> str:
+    parts = [
+        enterprise.name,
+        enterprise.credit_code,
+        enterprise.basic_info,
+        enterprise.operation_data,
+        enterprise.certifications,
+        enterprise.general_compliance,
+        enterprise.opc_info,
+        enterprise.implicit_tags,
+    ]
+    return "\n".join(_as_text(part) for part in parts if _as_text(part))
+
+
+def _material_region_fallback_text(materials: list[Material]) -> str:
+    parts: list[str] = []
+    for material in materials:
+        parts.extend(
+            [
+                material.file_name,
+                material.category,
+                material.material_type,
+                material.ocr_content[:1200] if material.ocr_content else "",
+                material.extracted_data,
+            ]
+        )
+    return "\n".join(_as_text(part) for part in parts if _as_text(part))
+
+
 async def _load_recommendations(
     db: AsyncSession,
     *,
     current_user: User,
     enterprise: Enterprise,
     materials: list[Material],
+    message: str = "",
+    context: dict | None = None,
+    intent_code: str = "",
 ) -> list[dict]:
+    query_terms = _extract_policy_query_terms(message)
+    enterprise_regions = extract_enterprise_regions(
+        _enterprise_region_profile_text(enterprise),
+        _material_region_fallback_text(materials),
+    )
+
+    def policy_region_allowed(policy: Policy) -> bool:
+        return policy_region_allows(policy.region, _policy_search_text(policy), enterprise_regions)
+
+    context_policy_id = ""
+    if isinstance(context, dict):
+        context_policy_id = _as_text(context.get("current_policy_id") or context.get("policy_id"))
+    should_pin_context_policy = (
+        intent_code in {"material_gap", "application_plan", "graph_relation"}
+        or any(term in message for term in ["这个政策", "当前政策", "这条政策", "该政策", "这个申报"])
+    )
     rows = (
         await db.execute(
             select(MatchResult, Policy)
             .join(Policy, MatchResult.policy_id == Policy.id)
             .where(MatchResult.user_id == current_user.id, MatchResult.entity_id == enterprise.id)
             .order_by(desc(MatchResult.match_score), desc(MatchResult.calculated_at))
-            .limit(8)
+            .limit(30)
         )
     ).all()
 
     recommendations: list[dict] = []
+    used_policy_ids: set[str] = set()
+
+    if context_policy_id and should_pin_context_policy:
+        policy = await db.get(Policy, context_policy_id)
+        if policy and (not query_terms or _policy_query_score(policy, query_terms) > 0):
+            match = (
+                await db.execute(
+                    select(MatchResult)
+                    .where(
+                        MatchResult.user_id == current_user.id,
+                        MatchResult.entity_id == enterprise.id,
+                        MatchResult.policy_id == policy.id,
+                    )
+                    .order_by(desc(MatchResult.calculated_at))
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            item = _build_recommendation(policy, match, materials, enterprise_regions)
+            item["reasons"] = _unique([
+                "已根据当前页面选择的政策继续诊断。",
+                *[str(x) for x in item.get("reasons", [])],
+            ])[:4]
+            item["context_policy_selected"] = True
+            recommendations.append(item)
+            used_policy_ids.add(policy.id)
+
+    if query_terms:
+        policies = (
+            await db.execute(
+                select(Policy)
+                .where(Policy.status == "active")
+                .order_by(desc(Policy.publish_date), desc(Policy.created_at))
+                .limit(300)
+            )
+        ).scalars().all()
+        scored = [
+            (policy, _policy_query_score(policy, query_terms))
+            for policy in policies
+        ]
+        targeted_policies = [
+            policy
+            for policy, score in sorted(scored, key=lambda item: item[1], reverse=True)
+            if score > 0 and policy_region_allowed(policy)
+        ]
+        if targeted_policies:
+            target_ids = [policy.id for policy in targeted_policies[:8]]
+            target_match_rows = (
+                await db.execute(
+                    select(MatchResult)
+                    .where(
+                        MatchResult.user_id == current_user.id,
+                        MatchResult.entity_id == enterprise.id,
+                        MatchResult.policy_id.in_(target_ids),
+                    )
+                    .order_by(desc(MatchResult.calculated_at))
+                )
+            ).scalars().all()
+            match_by_policy: dict[str, MatchResult] = {}
+            for match in target_match_rows:
+                if match.policy_id not in match_by_policy:
+                    match_by_policy[match.policy_id] = match
+
+            for policy in targeted_policies[:8]:
+                if policy.id in used_policy_ids:
+                    continue
+                item = _build_recommendation(policy, match_by_policy.get(policy.id), materials, enterprise_regions)
+                recommendations.append(_mark_targeted_recommendation(item, query_terms))
+                used_policy_ids.add(policy.id)
+
+    if recommendations:
+        return recommendations[:8]
+
     if rows:
         for match, policy in rows:
-            recommendations.append(_build_recommendation(policy, match, materials))
-        return recommendations
+            if policy.id in used_policy_ids:
+                continue
+            if not policy_region_allowed(policy):
+                continue
+            recommendations.append(_build_recommendation(policy, match, materials, enterprise_regions))
+            used_policy_ids.add(policy.id)
+            if len(recommendations) >= 8:
+                break
+        return recommendations[:8]
 
     policies = (
         await db.execute(
             select(Policy)
             .where(Policy.status == "active")
             .order_by(desc(Policy.publish_date), desc(Policy.created_at))
-            .limit(8)
+            .limit(50)
         )
     ).scalars().all()
     for policy in policies:
-        recommendations.append(_build_recommendation(policy, None, materials))
-    return recommendations
+        if policy.id in used_policy_ids:
+            continue
+        if not policy_region_allowed(policy):
+            continue
+        recommendations.append(_build_recommendation(policy, None, materials, enterprise_regions))
+        if len(recommendations) >= 8:
+            break
+    return recommendations[:8]
 
 
-def _build_recommendation(policy: Policy, match: MatchResult | None, materials: list[Material]) -> dict:
+def _build_recommendation(
+    policy: Policy,
+    match: MatchResult | None,
+    materials: list[Material],
+    enterprise_regions: set[str] | None = None,
+) -> dict:
     material_names = _material_names(materials)
     required_materials = _policy_required_materials(policy)
     policy_conditions = _policy_conditions(policy)
@@ -489,6 +1570,13 @@ def _build_recommendation(policy: Policy, match: MatchResult | None, materials: 
             "政策已纳入候选，但还没有正式匹配分数。",
             "建议先运行匹配计算，再做申报决策。",
         ] if match is None else ["该政策与当前企业画像存在可申报相关性。"]
+
+    region_decision = policy_region_gate(policy.region, _policy_search_text(policy), enterprise_regions)
+    if region_decision.scope == "project_location_based":
+        if score is not None:
+            score = min(score, 79.0)
+        if status == "matched":
+            status = "gap"
 
     next_actions = []
     if missing_materials:
@@ -682,6 +1770,167 @@ def _tool_steps(
     return steps
 
 
+def _count_block_items(blocks: list[dict], title: str, empty_prefix: str) -> int:
+    block = next((item for item in blocks if item.get("title") == title), {})
+    rows = block.get("items") if isinstance(block.get("items"), list) else []
+    if rows and _as_text(rows[0]).startswith(empty_prefix):
+        return 0
+    return len(rows)
+
+
+def _application_context_snapshot(
+    *,
+    session_context: dict | None,
+    enterprise: Enterprise | None,
+    materials: list[Material],
+    recommendations: list[dict],
+) -> dict:
+    session_context = session_context if isinstance(session_context, dict) else {}
+    top = recommendations[0] if recommendations else {}
+    return {
+        "source": session_context.get("source"),
+        "enterprise_id": enterprise.id if enterprise else None,
+        "enterprise_name": enterprise.name if enterprise else None,
+        "current_policy_id": session_context.get("current_policy_id") or top.get("policy_id"),
+        "current_policy_title": session_context.get("current_policy_title") or top.get("title"),
+        "selected_requirement_text": session_context.get("selected_requirement_text"),
+        "application_id": session_context.get("application_id"),
+        "material_count": len(materials),
+        "candidate_policy_count": len(recommendations),
+    }
+
+
+def _agent_execution_chain(
+    *,
+    message: str,
+    plan: dict,
+    enterprise: Enterprise | None,
+    materials: list[Material],
+    recommendations: list[dict],
+    gap_analysis: dict | None,
+    analysis_blocks: list[dict],
+    evidence_matrix: dict | None,
+    field_evidence_matrix: dict | None,
+    material_gap_matrix: dict | None,
+    final_answer_fallback: bool,
+    session_context: dict | None,
+    model_name: str | None,
+) -> list[dict[str, Any]]:
+    context = _application_context_snapshot(
+        session_context=session_context,
+        enterprise=enterprise,
+        materials=materials,
+        recommendations=recommendations,
+    )
+    top = recommendations[0] if recommendations else {}
+    material_need_count = _count_block_items(analysis_blocks, "确实需要补的材料", "暂未识别")
+    covered_count = _count_block_items(analysis_blocks, "已有材料可佐证", "当前材料库没有")
+    form_flow_count = _count_block_items(analysis_blocks, "不是上传项", "未识别到")
+    risk_count = _count_block_items(analysis_blocks, "条件/资格风险", "未识别到明确")
+    evidence_summary = evidence_matrix.get("summary", {}) if isinstance(evidence_matrix, dict) else {}
+    field_summary = field_evidence_matrix.get("summary", {}) if isinstance(field_evidence_matrix, dict) else {}
+    material_gap_summary = material_gap_matrix.get("summary", {}) if isinstance(material_gap_matrix, dict) else {}
+    tool_names = [item.get("tool") for item in plan.get("tool_plan", []) if isinstance(item, dict)]
+
+    return [
+        {
+            "id": "planner",
+            "name": "规划 Agent",
+            "role": "理解问题并规划工具",
+            "status": "done",
+            "model": model_name,
+            "input": message,
+            "output": f"识别为「{plan['intent']['label']}」，计划工具：{', '.join(tool_names) or '无需工具'}",
+        },
+        {
+            "id": "context",
+            "name": "申报上下文 Agent",
+            "role": "锁定企业、当前政策和申报记录",
+            "status": "done" if enterprise and context.get("current_policy_id") else "partial",
+            "model": "local_database",
+            "input": context,
+            "output": (
+                f"当前政策：{context.get('current_policy_title') or '未锁定'}；"
+                f"企业：{context.get('enterprise_name') or '未读取'}；材料 {len(materials)} 份"
+            ),
+        },
+        {
+            "id": "policy_locator",
+            "name": "政策定位 Agent",
+            "role": "按当前政策或关键词收窄候选",
+            "status": "done" if recommendations else "empty",
+            "model": "local_database",
+            "input": {
+                "current_policy_id": context.get("current_policy_id"),
+                "query_keywords": _extract_policy_query_terms(message),
+            },
+            "output": f"锁定《{top.get('title') or '未命中政策'}》，候选 {len(recommendations)} 条",
+        },
+        {
+            "id": "material_reader",
+            "name": "材料理解 Agent",
+            "role": "读取上传材料和结构化事实",
+            "status": "done" if materials else "empty",
+            "model": "local_database",
+            "input": f"{len(materials)} 份材料",
+            "output": f"抽取可用佐证 {len(_material_evidence(materials))} 条",
+        },
+        {
+            "id": "evidence_matcher",
+            "name": "证据匹配 Agent",
+            "role": "把材料映射到政策材料和条件",
+            "status": "done" if recommendations else "empty",
+            "model": "rule+llm_context",
+            "input": {
+                "policy_materials": (top.get("required_materials") or [])[:8],
+                "materials": _material_names(materials)[:8],
+            },
+            "output": (
+                f"已有佐证 {evidence_summary.get('covered', covered_count)} 项，"
+                f"确实待补 {evidence_summary.get('missing', material_need_count)} 项，"
+                f"非上传项 {evidence_summary.get('form_flow', form_flow_count)} 项；"
+                f"分类缺口 {material_gap_summary.get('total', 0)} 项"
+            ),
+        },
+        {
+            "id": "gap_diagnoser",
+            "name": "缺口诊断 Agent",
+            "role": "区分材料缺口、资格风险和流程项",
+            "status": "done" if gap_analysis or analysis_blocks else "empty",
+            "model": "local_database",
+            "input": f"结构化缺口 {len((gap_analysis or {}).get('blockers', []))} 项",
+            "output": (
+                f"资格/前提 {material_gap_summary.get('qualification', 0)} 项，"
+                f"官方必交 {material_gap_summary.get('required', 0)} 项，"
+                f"字段佐证 {material_gap_summary.get('field_evidence', 0)} 项，"
+                f"条件/附加 {material_gap_summary.get('conditional', 0)} 项"
+            ),
+        },
+        {
+            "id": "form_agent",
+            "name": "申报表填写 Agent",
+            "role": "使用已确认事实填写官网表格",
+            "status": "done" if field_summary.get("total") else ("ready" if context.get("application_id") else "pending"),
+            "model": "application_form_agent",
+            "input": context.get("application_id") or "尚未创建申报材料包",
+            "output": (
+                f"已定位字段 {field_summary.get('located', 0)} 项，缺失字段 {field_summary.get('missing', 0)} 项，待确认 {field_summary.get('needs_confirm', 0)} 项。"
+                if field_summary.get("total")
+                else "可在右侧点击智能填表；填表结果会继续展示字段证据和待确认项。"
+            ),
+        },
+        {
+            "id": "reviewer",
+            "name": "复核反馈 Agent",
+            "role": "生成面向用户的结论和下一步",
+            "status": "fallback" if final_answer_fallback else "done",
+            "model": model_name,
+            "input": "工具结果 + 诊断分块",
+            "output": "已生成最终答复；后续用户修改和上传材料应回写到企业画像/申报记录。",
+        },
+    ]
+
+
 def _top_recommendation_blocks(recommendations: list[dict]) -> list[dict]:
     if not recommendations:
         return [{"title": "当前结论", "items": ["还没有可用的政策匹配结果，建议先运行一次政策匹配。"]}]
@@ -774,28 +2023,40 @@ def _material_gap_blocks(
     policy_materials = _gap_analysis_policy_materials(gap_analysis)
     blocker_material_rows, risk_rows = _gap_analysis_gap_rows(gap_analysis)
 
-    if policy_materials:
-        missing_rows = [f"{item}：材料包待补充/待上传" for item in policy_materials]
-    else:
-        missing_rows = blocker_material_rows
+    required_materials = policy_materials[:]
+    if not required_materials and recommendations:
+        required_materials = [_as_text(item) for item in recommendations[0].get("required_materials") or [] if _as_text(item)]
+    if not required_materials:
+        required_materials = blocker_material_rows
 
-    if not missing_rows:
+    covered_rows, missing_rows, form_rows = _classify_material_requirements(required_materials, materials)
+
+    if not missing_rows and not required_materials:
         for item in recommendations:
             gaps = item.get("gap_items") or []
             if gaps:
                 for gap in gaps[:4]:
                     material_name = _as_text(gap.get("required") or gap.get("gap_desc"))
                     suggestion = _as_text(gap.get("suggestion"))
-                    if material_name:
+                    if material_name and not _is_form_template_requirement(material_name):
                         missing_rows.append(f"{material_name}：{suggestion or '补充对应证明材料'}")
             else:
                 for missing in (item.get("missing_materials") or [])[:4]:
-                    missing_rows.append(f"{missing}：上传或整理该项申报材料")
+                    if _is_form_template_requirement(missing):
+                        form_rows.append(f"{missing}：属于申报表/网报流程项，通常由系统生成或官网填报，不建议当作上传材料。")
+                    else:
+                        missing_rows.append(f"{missing}：上传或整理该项申报材料")
             if len(missing_rows) >= 8:
                 break
 
     if not missing_rows:
-        missing_rows = ["暂未识别到明确待补材料模板。建议进入申报中心做材料包预审，避免官方清单遗漏。"]
+        missing_rows = ["暂未识别到必须新上传的材料。建议先检查已上传材料是否通过核验，再进入申报中心做材料包预审。"]
+
+    if not covered_rows:
+        covered_rows = ["当前材料库没有识别到可直接复用的强佐证。"]
+
+    if not form_rows:
+        form_rows = ["未识别到需要从上传清单中剔除的申报表/网报流程项。"]
 
     if not risk_rows:
         risk_rows = ["未识别到明确的条件/资格风险；这不代表可以直接提交，仍需以政策原文和申报系统为准。"]
@@ -806,17 +2067,26 @@ def _material_gap_blocks(
 
     return [
         {
-            "title": "材料对账",
+            "title": "材料结论",
             "items": [
-                f"政策要求材料模板：{len(policy_materials) or len(missing_rows)} 项",
-                f"材料包待补模板：{len(missing_rows)} 项",
+                f"确实需要上传/整理：{0 if missing_rows and missing_rows[0].startswith('暂未识别') else len(missing_rows)} 项",
+                f"已有材料可佐证：{0 if covered_rows and covered_rows[0].startswith('当前材料库没有') else len(covered_rows)} 项",
+                f"申报表/网报类不作为上传项：{0 if form_rows and form_rows[0].startswith('未识别到') else len(form_rows)} 项",
                 f"条件/资格风险：{0 if risk_rows and risk_rows[0].startswith('未识别到明确') else len(risk_rows)} 项",
-                "说明：待补材料模板表示材料包还未沉淀/上传，不等同于申报条件未通过。",
+                "说明：缺材料、缺条件、缺申报表模板是三件事；不要把官网申报表当成企业证明材料重复上传。",
             ],
         },
         {
-            "title": "待补材料模板",
+            "title": "确实需要补的材料",
             "items": missing_rows[:8],
+        },
+        {
+            "title": "已有材料可佐证",
+            "items": covered_rows[:8],
+        },
+        {
+            "title": "不是上传项",
+            "items": form_rows[:6],
         },
         {
             "title": "条件/资格风险",
@@ -932,18 +2202,24 @@ def _build_content(
     profile = f"本轮已读取企业画像、{len(materials)} 份材料和 {len(recommendations)} 条候选政策。"
 
     if intent_code == "material_gap":
-        material_block = next((block for block in blocks if block.get("title") == "待补材料模板"), {})
+        material_block = next((block for block in blocks if block.get("title") == "确实需要补的材料"), {})
+        covered_block = next((block for block in blocks if block.get("title") == "已有材料可佐证"), {})
+        form_block = next((block for block in blocks if block.get("title") == "不是上传项"), {})
         risk_block = next((block for block in blocks if block.get("title") == "条件/资格风险"), {})
         material_items = material_block.get("items") or []
+        covered_items = covered_block.get("items") or []
+        form_items = form_block.get("items") or []
         risk_items = risk_block.get("items") or []
         material_count = 0 if material_items and material_items[0].startswith("暂未识别") else len(material_items)
+        covered_count = 0 if covered_items and covered_items[0].startswith("当前材料库没有") else len(covered_items)
+        form_count = 0 if form_items and form_items[0].startswith("未识别到") else len(form_items)
         risk_count = 0 if risk_items and risk_items[0].startswith("未识别到明确") else len(risk_items)
         first_items = material_items[:3]
         return (
-            f"{profile}针对首推政策《{top['title']}》，当前要分清两件事："
-            f"待补材料模板 {material_count} 项，条件/资格风险 {risk_count} 项。"
-            f"建议先补材料包：{'；'.join(first_items) if first_items else '政策原文材料清单、企业资质证明和项目佐证材料。'}"
-            "这里的“待补材料模板”表示材料包还没沉淀，不等同于申报条件未通过。"
+            f"{profile}针对当前政策《{top['title']}》，我把问题拆成三类："
+            f"确实需要上传/整理 {material_count} 项，已有材料可佐证 {covered_count} 项，"
+            f"申报表/网报类不作为上传项 {form_count} 项，条件/资格风险 {risk_count} 项。"
+            f"{'建议先补：' + '；'.join(first_items) if material_count else '当前没有识别到必须新上传的材料，先做材料核验和申报表预审。'}"
         )
 
     if intent_code == "application_plan":
@@ -1089,6 +2365,10 @@ async def _llm_final_answer(
     message: str,
     plan: dict,
     tool_payload: dict,
+    diagnostic_blocks: list[dict] | None = None,
+    evidence_matrix: dict | None = None,
+    field_evidence_matrix: dict | None = None,
+    material_gap_matrix: dict | None = None,
 ) -> dict:
     prompt = {
         "user_message": message,
@@ -1096,12 +2376,22 @@ async def _llm_final_answer(
         "agent_goal": plan.get("agent_goal"),
         "tool_plan": plan.get("tool_plan", []),
         "tool_results": tool_payload,
+        "diagnostic_blocks": diagnostic_blocks or [],
+        "evidence_matrix": evidence_matrix or {},
+        "field_evidence_matrix": field_evidence_matrix or {},
+        "material_gap_matrix": material_gap_matrix or {},
         "requirements": [
+            "如果用户问缺什么材料、该上传什么，必须优先引用 material_gap_matrix，并按资格/前提材料、官方必交材料、申请表字段佐证、条件/附加材料四类说明。",
+            "如果用户问申请表中哪些信息缺失、哪些已填有依据，必须优先引用 field_evidence_matrix：已定位字段说明来源和证据，缺失字段说明建议上传材料。",
+            "如果 field_evidence_matrix.items 中存在 feedback_status，说明用户已经纠偏，后续回答必须优先尊重该反馈，不要继续沿用被标记为来源不对或无需填写的结论。",
             "你是政策申报智能体，不是普通聊天机器人。",
             "必须基于 tool_results 回答，不要编造政策、材料、分数或图谱关系。",
             "用户只是问候时，简短回应并说明你能处理的申报任务。",
             "如果工具结果不足，直接说明缺什么数据，并给下一步动作。",
             "回答要像申报顾问：先给结论，再给依据，再给下一步。",
+            "材料缺口必须区分：确实需要上传/整理、已有材料可佐证、申报表/网报流程项、条件/资格风险。",
+            "提醒用户上传的材料必须来自政策要求、资格/前提条件、申请表字段缺失或条件/附加项，不要把无关材料包装成政策必需材料。",
+            "不要把官网申请表、申报表、网报打印件当成企业证明材料要求用户重复上传。",
             "不要说你不能访问数据库，因为 tool_results 就是后端工具给你的真实数据。",
         ],
         "output_schema": {
@@ -1296,6 +2586,7 @@ async def run_policy_application_agent(
     recommendations: list[dict] = []
     gap_analysis: dict | None = None
     growth_path: dict | None = None
+    current_application: Application | None = None
     if tool_plan:
         enterprise, materials = await _load_enterprise_context(db, current_user)
         agent_trace.append(
@@ -1316,13 +2607,22 @@ async def run_policy_application_agent(
             current_user=current_user,
             enterprise=enterprise,
             materials=materials,
+            message=message,
+            context=session.context if isinstance(session.context, dict) else context,
+            intent_code=intent["code"],
         )
         agent_trace.append(
             {
                 "stage": "tools",
                 "status": "done",
                 "model": "local_database",
-                "summary": f"读取政策候选 {len(recommendations)} 条",
+                "summary": (
+                    f"按当前页面政策《{(session.context or {}).get('current_policy_title')}》读取诊断对象 {len(recommendations)} 条"
+                    if isinstance(session.context, dict) and session.context.get("current_policy_id")
+                    else f"按用户关键词（{'、'.join(_extract_policy_query_terms(message))}）读取政策候选 {len(recommendations)} 条"
+                    if _extract_policy_query_terms(message)
+                    else f"读取政策候选 {len(recommendations)} 条"
+                ),
             }
         )
 
@@ -1385,6 +2685,29 @@ async def run_policy_application_agent(
             }
         )
 
+    evidence_matrix = _evidence_matrix(
+        recommendations=recommendations,
+        materials=materials,
+        gap_analysis=gap_analysis,
+    ) if recommendations else None
+    current_application = await _load_current_application(
+        db,
+        current_user=current_user,
+        enterprise=enterprise,
+        recommendations=recommendations,
+        session_context=session.context if isinstance(session.context, dict) else context,
+    )
+    field_evidence_matrix = _field_evidence_matrix(
+        application=current_application,
+        recommendations=recommendations,
+        materials=materials,
+    )
+    material_gap_matrix = _build_material_gap_matrix(
+        recommendations=recommendations,
+        evidence_matrix=evidence_matrix,
+        field_evidence_matrix=field_evidence_matrix,
+    ) if recommendations else None
+
     tool_steps = _tool_steps(
         enterprise=enterprise,
         materials=materials,
@@ -1431,6 +2754,10 @@ async def run_policy_application_agent(
                 message=message,
                 plan={**plan, "tool_plan": tool_plan},
                 tool_payload=tool_payload,
+                diagnostic_blocks=fallback_blocks,
+                evidence_matrix=evidence_matrix,
+                field_evidence_matrix=field_evidence_matrix,
+                material_gap_matrix=material_gap_matrix,
             )
             final_content = _as_text(final.get("content"))
             analysis_blocks = final.get("analysis_blocks") or fallback_blocks
@@ -1460,6 +2787,28 @@ async def run_policy_application_agent(
                 }
             )
 
+    application_context = _application_context_snapshot(
+        session_context=session.context if isinstance(session.context, dict) else context,
+        enterprise=enterprise,
+        materials=materials,
+        recommendations=recommendations,
+    )
+    execution_chain = _agent_execution_chain(
+        message=message,
+        plan={**plan, "tool_plan": tool_plan},
+        enterprise=enterprise,
+        materials=materials,
+        recommendations=recommendations,
+        gap_analysis=gap_analysis,
+        analysis_blocks=analysis_blocks,
+        evidence_matrix=evidence_matrix,
+        field_evidence_matrix=field_evidence_matrix,
+        material_gap_matrix=material_gap_matrix,
+        final_answer_fallback=final_answer_fallback,
+        session_context=session.context if isinstance(session.context, dict) else context,
+        model_name=model_name,
+    )
+
     answer = {
         "type": "policy_application_agent",
         "llm_enabled": True,
@@ -1476,6 +2825,11 @@ async def run_policy_application_agent(
         "tools_used": [step["name"] for step in tool_steps],
         "tool_steps": tool_steps,
         "agent_trace": agent_trace,
+        "application_context": application_context,
+        "agent_execution_chain": execution_chain,
+        "evidence_matrix": evidence_matrix,
+        "field_evidence_matrix": field_evidence_matrix,
+        "material_gap_matrix": material_gap_matrix,
         "generated_at": datetime.utcnow().isoformat(),
     }
 

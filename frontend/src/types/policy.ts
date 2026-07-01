@@ -17,6 +17,10 @@ export interface Condition {
     passed?: boolean; // for exclusions
     gap?: string | null;
     score?: string; // for bonus
+    sourceType?: string;
+    sourceText?: string;
+    sourceFile?: string;
+    sourceOrHint?: string;
     evidenceReview?: {
         status?: 'passed' | 'failed' | string;
         confidence?: number;
@@ -25,6 +29,8 @@ export interface Condition {
         reason?: string;
         material_id?: string;
         material_name?: string;
+        reviewer?: string;
+        source?: string;
     };
 }
 
@@ -39,6 +45,9 @@ export interface ProcessStep {
     title: string;
     date: string;
     status: 'pending' | 'upcoming' | 'past';
+    description?: string;
+    sourceType?: string;
+    sourceText?: string;
 }
 
 export interface MaterialTemplateItem {
@@ -46,6 +55,52 @@ export interface MaterialTemplateItem {
     name: string;
     status: 'ready' | 'pending' | 'missing';
     sourceOrHint: string;
+    required?: boolean;
+    category?:
+        | 'official_required'
+        | 'official_conditional'
+        | 'official_optional'
+        | 'official_supplementary'
+        | 'ai_supplementary'
+        | 'application_template'
+        | string;
+    sourceType?: string;
+    sourceText?: string;
+    sourceFile?: string;
+    description?: string;
+    uploadedMaterialId?: string;
+    uploadedFileName?: string;
+    uploadedMaterialIds?: string[];
+    uploadedFileNames?: string[];
+    uploadedFileCount?: number;
+    reviewStatus?: string;
+    parseStatus?: string;
+    parseMessage?: string;
+    ocrStatus?: string;
+    reviewReason?: string;
+}
+
+export interface PolicyAttachment {
+    title: string;
+    url?: string;
+    fileName?: string;
+    localPath?: string;
+    attachmentRole?: string;
+    fillable?: boolean;
+    downloaded?: boolean;
+    sizeBytes?: number;
+    contentType?: string;
+    expectedExtension?: string;
+    actualFileType?: string | null;
+    formatStatus?: string;
+    formatValid?: boolean;
+    needsConversion?: boolean;
+    openHint?: string;
+    convertedPath?: string;
+    conversionStatus?: string;
+    conversionTargetExtension?: string;
+    conversionError?: string | null;
+    convertedSizeBytes?: number | null;
 }
 
 export interface BlockerDetail {
@@ -77,6 +132,9 @@ export interface PolicyDetail {
     supports: PolicySupport[];
     process: ProcessStep[];
     materialTemplates?: MaterialTemplateItem[];
+    officialUrl?: string;
+    applyUrl?: string;
+    attachments?: PolicyAttachment[];
     blockerDetails?: BlockerDetail[];
 }
 

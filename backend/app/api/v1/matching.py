@@ -32,6 +32,11 @@ from app.services.matching_analysis import (
     build_gap_analysis,
     build_growth_path,
 )
+from app.services.region_match import (
+    extract_enterprise_regions,
+    format_regions,
+    policy_region_gate,
+)
 
 router = APIRouter()
 
@@ -135,6 +140,7 @@ def _entity_text(enterprise: Enterprise | None, materials: list[Material]) -> st
                 _json_text(enterprise.general_compliance),
                 _json_text(enterprise.opc_info),
                 _json_text(enterprise.implicit_tags),
+                _json_text(enterprise.policy_history),
             ]
         )
     for material in materials:
@@ -176,6 +182,396 @@ def _policy_text(policy: Policy) -> str:
 def _contains_any(text: str, terms: list[str]) -> bool:
     lower = text.lower()
     return any(term.lower() in lower for term in terms)
+
+
+PROCESS_ONLY_CONDITION_KEYWORDS = [
+    "企业服务云",
+    "网上填报",
+    "在线填报",
+    "打印申请表",
+    "上传电子材料",
+    "报送",
+    "申报流程",
+    "登录",
+    "系统提交",
+]
+
+ELIGIBILITY_CONDITION_KEYWORDS = [
+    "登记注册",
+    "独立法人",
+    "中小企业",
+    "划型",
+    "经营异常",
+    "严重失信",
+    "禁止",
+    "限制",
+    "淘汰",
+    "近三年",
+    "重大安全",
+    "质量",
+    "环境污染",
+    "偷漏税",
+    "评价认定",
+    "资质",
+    "资格",
+]
+
+
+def _is_process_only_condition(text: str) -> bool:
+    has_process_cue = _contains_any(text, PROCESS_ONLY_CONDITION_KEYWORDS)
+    has_eligibility_cue = _contains_any(text, ELIGIBILITY_CONDITION_KEYWORDS)
+    return has_process_cue and not has_eligibility_cue
+
+
+def _extract_policy_eligibility_section(original_text: str | None) -> str:
+    if not original_text:
+        return ""
+    text = original_text.replace("\r", "")
+    match = re.search(r"一[、.．]\s*条件标准([\s\S]*?)(?:\n\s*二[、.．]|二[、.．]\s*组织实施|$)", text)
+    return match.group(1) if match else ""
+
+
+def _condition_texts_from_policy(policy: Policy) -> list[str]:
+    section = _extract_policy_eligibility_section(policy.original_text)
+    compact = re.sub(r"\s+", "", section)
+    official_conditions: list[str] = []
+    if "上海市登记注册" in compact and "独立法人" in compact:
+        official_conditions.append("在上海市登记注册，具有独立法人资格。")
+    if "中小企业划型标准规定" in compact:
+        official_conditions.append("符合《中小企业划型标准规定》。")
+    if "经营异常名录" in compact or "严重失信主体名单" in compact:
+        official_conditions.append("未被列入经营异常名录或严重失信主体名单。")
+    if "禁止" in compact and "限制" in compact and "淘汰" in compact:
+        official_conditions.append("产品或服务不属于国家禁止、限制或淘汰类。")
+    if "近三年" in compact and "重大安全" in compact and "偷漏税" in compact:
+        official_conditions.append("近三年未发生重大安全、质量、环境污染事故以及偷漏税等违法违规行为。")
+    if "评价认定标准" in compact:
+        official_conditions.append("满足所申报类型的企业评价认定标准。")
+    if official_conditions:
+        return official_conditions
+
+    conditions = policy.conditions if isinstance(policy.conditions, dict) else {}
+    candidates: list[str] = []
+    for key in ["required", "hard_requirements"]:
+        raw_items = conditions.get(key)
+        if not isinstance(raw_items, list):
+            continue
+        for item in raw_items:
+            if isinstance(item, dict):
+                text = str(
+                    item.get("text")
+                    or item.get("condition")
+                    or item.get("requirement")
+                    or item.get("name")
+                    or ""
+                ).strip()
+            else:
+                text = str(item).strip()
+            if text and text not in candidates and not _is_process_only_condition(text):
+                candidates.append(text)
+    return candidates
+
+
+def _enterprise_profile_text(enterprise: Enterprise) -> str:
+    return "\n".join(
+        [
+            enterprise.name or "",
+            enterprise.credit_code or "",
+            _json_text(enterprise.basic_info),
+            _json_text(enterprise.operation_data),
+            _json_text(enterprise.certifications),
+            _json_text(enterprise.intellectual_property),
+            _json_text(enterprise.ai_compliance),
+            _json_text(enterprise.general_compliance),
+            _json_text(enterprise.opc_info),
+            _json_text(enterprise.implicit_tags),
+            _json_text(enterprise.policy_history),
+        ]
+    )
+
+
+def _enterprise_region_profile_text(enterprise: Enterprise) -> str:
+    return "\n".join(
+        [
+            enterprise.name or "",
+            enterprise.credit_code or "",
+            _json_text(enterprise.basic_info),
+            _json_text(enterprise.operation_data),
+            _json_text(enterprise.certifications),
+            _json_text(enterprise.intellectual_property),
+            _json_text(enterprise.ai_compliance),
+            _json_text(enterprise.general_compliance),
+            _json_text(enterprise.opc_info),
+            _json_text(enterprise.implicit_tags),
+        ]
+    )
+
+
+def _build_profile_review(
+    *,
+    policy: Policy,
+    condition_index: int,
+    requirement_text: str,
+    evidence: list[str],
+    reason: str,
+    confidence: float = 0.76,
+) -> dict:
+    return {
+        "policy_id": policy.id,
+        "condition_index": condition_index,
+        "requirement_text": requirement_text,
+        "material_id": None,
+        "material_name": "企业画像",
+        "status": "passed",
+        "confidence": confidence,
+        "evidence": evidence,
+        "missing": [],
+        "reason": reason,
+        "structured_facts": {"source": "enterprise_profile"},
+        "reviewer": "enterprise_profile",
+        "source": "enterprise_profile",
+    }
+
+
+def _build_profile_pending_review(
+    *,
+    policy: Policy,
+    condition_index: int,
+    requirement_text: str,
+    evidence: list[str],
+    reason: str,
+    missing: list[str] | None = None,
+    confidence: float = 0.64,
+) -> dict:
+    return {
+        "policy_id": policy.id,
+        "condition_index": condition_index,
+        "requirement_text": requirement_text,
+        "material_id": None,
+        "material_name": "企业画像",
+        "status": "pending_commitment",
+        "confidence": confidence,
+        "evidence": evidence,
+        "missing": missing or ["待由申报材料真实性声明或合规经营承诺最终确认"],
+        "reason": reason,
+        "structured_facts": {
+            "source": "enterprise_profile",
+            "assumption": "default_normal_until_explicit_risk",
+        },
+        "reviewer": "enterprise_profile",
+        "source": "enterprise_profile",
+    }
+
+
+def _has_baseline_enterprise_eligibility(profile_text: str, enterprise: Enterprise) -> bool:
+    compact = re.sub(r"\s+", "", profile_text)
+    has_registration = bool(enterprise.name and enterprise.credit_code and "上海" in compact)
+    has_license = _contains_any(profile_text, ["营业执照", "统一社会信用代码", "登记注册", "独立法人"])
+    has_sme_evidence = _contains_any(
+        profile_text,
+        ["中小企业规模类型自测", "中小企业划型", "中小企业", "自测凭证", "工信部"],
+    )
+    return (has_registration or has_license) and has_sme_evidence
+
+
+def _has_explicit_compliance_risk(profile_text: str) -> bool:
+    compact = re.sub(r"\s+", "", profile_text)
+    clean_terms = [
+        "未被列入",
+        "未发生",
+        "未发现",
+        "无经营异常",
+        "无严重失信",
+        "无违法违规",
+        "合规经营",
+        "信用正常",
+    ]
+    if any(term in compact for term in clean_terms):
+        return False
+
+    risk_terms = [
+        "被列入经营异常",
+        "列入经营异常名录",
+        "严重失信主体名单",
+        "重大安全事故",
+        "重大质量事故",
+        "环境污染事故",
+        "偷漏税",
+        "违法违规处罚",
+    ]
+    return any(term in compact for term in risk_terms)
+
+
+def _review_condition_from_enterprise_profile(
+    policy: Policy,
+    enterprise: Enterprise,
+    condition_index: int,
+    requirement_text: str,
+) -> dict | None:
+    profile_text = _enterprise_profile_text(enterprise)
+    compact = re.sub(r"\s+", "", profile_text)
+    requirement = requirement_text.replace(" ", "")
+
+    if "登记注册" in requirement and "独立法人" in requirement:
+        has_identity = bool(enterprise.name and enterprise.credit_code)
+        has_shanghai = "上海" in compact
+        if has_identity and has_shanghai:
+            return _build_profile_review(
+                policy=policy,
+                condition_index=condition_index,
+                requirement_text=requirement_text,
+                evidence=[
+                    f"企业画像已有企业名称：{enterprise.name}",
+                    f"企业画像已有统一社会信用代码：{enterprise.credit_code}",
+                    "企业画像或已核验材料中包含上海登记/住所信息",
+                ],
+                reason="企业画像已具备营业执照/登记信息，可支撑上海登记注册和独立法人资格。",
+            )
+
+    if "中小企业划型标准规定" in requirement or "中小企业" in requirement:
+        has_sme_label = _contains_any(profile_text, ["中小企业", "中型企业", "小型企业", "微型企业", "规模类型", "自测"])
+        has_operation_data = _contains_any(profile_text, ["员工人数", "员工", "人数"]) and _contains_any(
+            profile_text,
+            ["营业收入", "营收", "收入", "资产总额"],
+        )
+        if has_sme_label or has_operation_data:
+            return _build_profile_review(
+                policy=policy,
+                condition_index=condition_index,
+                requirement_text=requirement_text,
+                evidence=["企业画像已有员工人数、营业收入或中小企业规模类型相关信息。"],
+                reason="企业画像已有划型所需的基础经营数据或自测结果。",
+                confidence=0.72,
+            )
+
+    if "经营异常" in requirement or "严重失信" in requirement:
+        has_credit_check = _contains_any(profile_text, ["经营异常", "严重失信", "信用中国", "企业信用信息公示系统"])
+        has_clean_statement = _contains_any(profile_text, ["未被列入", "不在", "无", "未发现", "正常"])
+        if has_credit_check and has_clean_statement:
+            return _build_profile_review(
+                policy=policy,
+                condition_index=condition_index,
+                requirement_text=requirement_text,
+                evidence=["企业画像/已核验材料中已有信用状态或查询结果。"],
+                reason="企业画像显示未被列入经营异常或严重失信名单。",
+                confidence=0.74,
+            )
+
+    if "禁止" in requirement and "限制" in requirement and "淘汰" in requirement:
+        has_business = _contains_any(profile_text, ["主营业务", "产品", "服务", "经营范围", "行业"])
+        has_clean_statement = _contains_any(profile_text, ["不属于国家禁止", "不属于禁止", "非禁止", "合规", "未涉及"])
+        has_compliance_commitment = _contains_any(
+            profile_text,
+            ["合规经营承诺", "合规经营已核验", "真实性声明", "申报材料真实性", "承诺书"],
+        )
+        if (has_business and has_clean_statement) or has_compliance_commitment:
+            return _build_profile_review(
+                policy=policy,
+                condition_index=condition_index,
+                requirement_text=requirement_text,
+                evidence=["企业画像已有主营业务/产品服务说明或合规经营承诺。"],
+                reason="企业画像可支撑产品或服务不属于禁止、限制或淘汰类。",
+                confidence=0.7,
+            )
+        if _has_baseline_enterprise_eligibility(profile_text, enterprise) and not _has_explicit_compliance_risk(profile_text):
+            return _build_profile_pending_review(
+                policy=policy,
+                condition_index=condition_index,
+                requirement_text=requirement_text,
+                evidence=["已核验企业主体与中小企业相关画像，未发现产品服务属于禁止、限制或淘汰类的明确风险。"],
+                reason="按正常经营企业先默认为符合，待真实性声明或合规经营承诺最终确认。",
+                missing=["待由主营业务说明、真实性声明或合规经营承诺确认"],
+            )
+
+    if "近三年" in requirement and _contains_any(requirement, ["重大安全", "环境污染", "偷漏税"]):
+        has_risk_terms = _contains_any(profile_text, ["近三年", "重大安全", "质量", "环境污染", "偷漏税", "违法违规"])
+        has_clean_statement = _contains_any(profile_text, ["未发生", "无", "没有", "合规经营", "未发现"])
+        has_compliance_commitment = _contains_any(
+            profile_text,
+            ["合规经营承诺", "合规经营已核验", "真实性声明", "申报材料真实性", "承诺书"],
+        )
+        if (has_risk_terms and has_clean_statement) or has_compliance_commitment:
+            return _build_profile_review(
+                policy=policy,
+                condition_index=condition_index,
+                requirement_text=requirement_text,
+                evidence=["企业画像/合规记录中已有合规经营承诺或近三年合规经营说明。"],
+                reason="企业画像可支撑近三年未发生重大事故或偷漏税等违法违规行为。",
+                confidence=0.72,
+            )
+        if _has_baseline_enterprise_eligibility(profile_text, enterprise) and not _has_explicit_compliance_risk(profile_text):
+            return _build_profile_pending_review(
+                policy=policy,
+                condition_index=condition_index,
+                requirement_text=requirement_text,
+                evidence=["已核验企业主体与中小企业相关画像，当前未发现重大事故、严重失信或违法违规风险记录。"],
+                reason="按正常经营企业先默认为符合，待真实性声明或合规经营承诺最终确认。",
+                missing=["待由真实性声明、合规经营承诺或官方专项证明确认"],
+            )
+
+    if "评价认定标准" in requirement or "认定标准" in requirement:
+        has_qualification = _contains_any(
+            profile_text,
+            ["专精特新", "高新技术企业", "科技型中小企业", "知识产权", "发明专利", "研发", "评价认定", "资质", "荣誉"],
+        )
+        if has_qualification:
+            return _build_profile_review(
+                policy=policy,
+                condition_index=condition_index,
+                requirement_text=requirement_text,
+                evidence=["企业画像已有资质、荣誉、研发或知识产权相关记录。"],
+                reason="企业画像已有可用于评价认定标准的基础信息。",
+                confidence=0.68,
+            )
+
+    return None
+
+
+def _profile_evidence_reviews(policy: Policy, enterprise: Enterprise) -> list[dict]:
+    reviews: list[dict] = []
+    for idx, requirement_text in enumerate(_condition_texts_from_policy(policy)):
+        review = _review_condition_from_enterprise_profile(policy, enterprise, idx, requirement_text)
+        if review:
+            reviews.append(review)
+    return reviews
+
+
+def _review_target_key(review: dict) -> str:
+    policy_id = str(review.get("policy_id") or "")
+    condition_index = review.get("condition_index")
+    if condition_index is not None:
+        return f"{policy_id}:idx:{condition_index}"
+    return f"{policy_id}:text:{str(review.get('requirement_text') or '').strip()}"
+
+
+def _prefer_review(existing: dict | None, incoming: dict) -> dict:
+    if not existing:
+        return incoming
+    existing_passed = existing.get("status") == "passed"
+    incoming_passed = incoming.get("status") == "passed"
+    if existing_passed and not incoming_passed:
+        return existing
+    if incoming_passed and not existing_passed:
+        return incoming
+    if existing.get("reviewer") == "enterprise_profile" and incoming.get("reviewer") != "enterprise_profile":
+        return incoming
+    return incoming
+
+
+def _merge_evidence_reviews(*review_groups: list[dict] | None) -> list[dict]:
+    merged: dict[str, dict] = {}
+    order: list[str] = []
+    for reviews in review_groups:
+        if not isinstance(reviews, list):
+            continue
+        for item in reviews:
+            if not isinstance(item, dict):
+                continue
+            key = _review_target_key(item)
+            if key not in merged:
+                order.append(key)
+            merged[key] = _prefer_review(merged.get(key), item)
+    return [merged[key] for key in order]
 
 
 def _semantic_concepts(text: str) -> set[str]:
@@ -291,7 +687,12 @@ def _estimate_amount_wan(policy: Policy) -> float | None:
     return None
 
 
-def _calculate_policy_match(policy: Policy, entity_text: str, entity_type: str) -> dict:
+def _calculate_policy_match(
+    policy: Policy,
+    entity_text: str,
+    entity_type: str,
+    enterprise_regions: set[str] | None = None,
+) -> dict:
     p_text = _policy_text(policy)
     combined_policy = p_text.lower()
     combined_entity = entity_text.lower()
@@ -304,9 +705,34 @@ def _calculate_policy_match(policy: Policy, entity_text: str, entity_type: str) 
         score += 15
         reasons.append("适用对象与企业主体一致")
 
-    if policy.region and policy.region in entity_text:
+    region_decision = policy_region_gate(policy.region, p_text, enterprise_regions)
+    if region_decision.allowed is True and policy.region:
         score += 10
-        reasons.append(f"企业资料与政策地区“{policy.region}”一致")
+        reasons.append(f"企业所在地与政策地区“{policy.region}”匹配：{region_decision.reason}")
+    elif region_decision.allowed is False:
+        score -= 45
+        reasons.append(f"地区不匹配：企业所在地{format_regions(enterprise_regions)}，政策适用{policy.region}")
+        gaps.append(
+            {
+                "dimension": "适用地区",
+                "required_value": policy.region or "政策适用地区",
+                "current_value": format_regions(enterprise_regions),
+                "gap_desc": "企业所在地与政策适用地区不一致",
+                "suggestion": "优先申报企业所在地或全国范围政策。",
+            }
+        )
+    elif region_decision.scope == "project_location_based":
+        score -= 8
+        reasons.append(f"地区需确认：{region_decision.reason}")
+        gaps.append(
+            {
+                "dimension": "项目所在地",
+                "required_value": policy.region or "政策适用地区",
+                "current_value": format_regions(enterprise_regions),
+                "gap_desc": "该政策可能按项目建设地或落地地判断，不应仅按企业注册地址直接排除",
+                "suggestion": "如有该地区项目、分支机构、合作单位或落地园区，请补充对应证明。",
+            }
+        )
 
     entity_concepts = _semantic_concepts(entity_text)
     policy_concepts = _semantic_concepts(p_text)
@@ -379,8 +805,14 @@ def _calculate_policy_match(policy: Policy, entity_text: str, entity_type: str) 
     if not reasons:
         reasons.append("已完成基础政策文本与企业资料比对，建议继续补充项目成果材料")
 
+    if region_decision.allowed is False:
+        score = min(score, 49.0)
+    elif region_decision.scope == "project_location_based":
+        score = min(score, 79.0)
     score = max(0.0, min(100.0, round(score, 1)))
-    if score >= 80:
+    if region_decision.allowed is False:
+        status = "not_matched"
+    elif score >= 80:
         status = "matched"
     elif score >= 50:
         status = "gap"
@@ -422,7 +854,9 @@ async def calculate_match(
             select(Material).where(Material.user_id == current_user.id, Material.entity_id == body.entity_id)
         )
     ).scalars().all()
+    profile_text = _enterprise_region_profile_text(enterprise)
     corpus = "\n".join([_entity_text(enterprise, materials), _flatten_extracted_materials(materials)])
+    enterprise_regions = extract_enterprise_regions(profile_text, corpus)
     if not corpus.strip():
         raise HTTPException(status_code=400, detail="企业画像和素材为空，无法计算匹配")
 
@@ -438,7 +872,18 @@ async def calculate_match(
     # default batch calculation path.
     use_llm_judge = False
     for policy in policies:
-        result = _calculate_policy_match(policy, corpus, body.entity_type)
+        result = _calculate_policy_match(policy, corpus, body.entity_type, enterprise_regions)
+        profile_reviews = _profile_evidence_reviews(policy, enterprise)
+        if profile_reviews:
+            result["gap_list"]["evidence_reviews"] = _merge_evidence_reviews(profile_reviews)
+            result["gap_list"].setdefault("evidence", [])
+            if isinstance(result["gap_list"]["evidence"], list):
+                for review in profile_reviews:
+                    result["gap_list"]["evidence"].extend([str(item) for item in review.get("evidence", [])])
+            result["gap_list"].setdefault("reasons", [])
+            if isinstance(result["gap_list"]["reasons"], list):
+                result["gap_list"]["reasons"].append(f"企业画像已自动核验 {len(profile_reviews)} 项资格条件")
+                result["gap_list"]["summary"] = "；".join(result["gap_list"]["reasons"][:3])
         if use_llm_judge:
             judge = await _llm_judge_policy(policy, corpus, result)
             if judge:
@@ -475,7 +920,10 @@ async def calculate_match(
             old_reviews = old_gap_list.get("evidence_reviews")
             old_latest_review = old_gap_list.get("latest_evidence_review")
             if isinstance(old_reviews, list) and old_reviews:
-                result["gap_list"]["evidence_reviews"] = old_reviews
+                result["gap_list"]["evidence_reviews"] = _merge_evidence_reviews(
+                    result["gap_list"].get("evidence_reviews"),
+                    old_reviews,
+                )
             if isinstance(old_latest_review, dict):
                 result["gap_list"]["latest_evidence_review"] = old_latest_review
             existing.match_score = result["score"]
@@ -569,7 +1017,11 @@ async def rag_match_policies(
         return ResponseModel(data=RagMatchResponse(policies=[], summary="暂无活跃政策"))
 
     # Pre-filter: score all policies with rules, keep top 15 for LLM
-    all_candidates = [(p, _calculate_policy_match(p, body.description, body.entity_type)) for p in policies]
+    enterprise_regions = extract_enterprise_regions(body.description, body.description)
+    all_candidates = [
+        (p, _calculate_policy_match(p, body.description, body.entity_type, enterprise_regions))
+        for p in policies
+    ]
     all_candidates.sort(key=lambda x: x[1]["score"], reverse=True)
     top_candidates = all_candidates[:15]
 

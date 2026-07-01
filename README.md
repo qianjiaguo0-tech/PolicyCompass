@@ -127,10 +127,12 @@ UPLOAD_DIR=./uploads
 ### 2. 启动后端
 
 ```powershell
+.\venv\Scripts\Activate.ps1
 cd backend
-pip install -r requirements.txt
-python -m alembic upgrade head
+
 python -m uvicorn app.main:app --reload --port 8000
+
+python -m alembic upgrade head
 ```
 
 API 文档：
@@ -147,8 +149,8 @@ http://localhost:8000/docs
 ### 3. 启动前端
 
 ```powershell
+.\venv\Scripts\Activate.ps1
 cd frontend
-npm install
 npm run dev
 ```
 

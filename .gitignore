@@ -46,6 +46,7 @@ frontend/dist/
 
 # Uploads
 uploads/
+backend/.ocr_cache/
 
 # Docker
 docker/data/

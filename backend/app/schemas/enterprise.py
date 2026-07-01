@@ -18,6 +18,7 @@ class EnterpriseUpdate(BaseModel):
     ai_compliance: dict | None = None
     general_compliance: dict | None = None
     opc_info: dict | None = None
+    policy_history: dict | None = None
 
 
 class EnterpriseResponse(BaseModel):
@@ -32,6 +33,7 @@ class EnterpriseResponse(BaseModel):
     ai_compliance: dict | None = None
     general_compliance: dict | None = None
     opc_info: dict | None = None
+    policy_history: dict | None = None
     completeness_score: float
     created_at: datetime
     updated_at: datetime

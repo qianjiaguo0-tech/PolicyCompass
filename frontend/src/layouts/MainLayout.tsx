@@ -39,16 +39,16 @@ export default function MainLayout() {
     };
 
     return (
-        <div className="flex h-screen overflow-hidden bg-adaptive-panel font-sans text-adaptive-text">
-            <aside className="relative z-20 flex w-64 flex-col border-r border-adaptive-border bg-adaptive-panel shadow-2xl">
+        <div className="flex h-screen overflow-hidden bg-[linear-gradient(180deg,#f8fbff_0%,#f4f7fb_46%,#eef5f8_100%)] font-sans text-adaptive-text">
+            <aside className="relative z-20 flex w-60 flex-col border-r border-white/80 bg-white/90 shadow-[8px_0_36px_rgba(15,23,42,0.05)] backdrop-blur-xl">
                 <div
-                    className="flex h-16 cursor-pointer items-center border-b border-adaptive-border px-4"
+                    className="flex h-16 cursor-pointer items-center border-b border-slate-100/80 bg-gradient-to-r from-white to-blue-50/40 px-4"
                     onClick={() => navigate('/dashboard')}
                 >
                     <img src="/logo.svg" alt="政策罗盘 PolicyCompass" className="h-11 w-auto" />
                 </div>
 
-                <nav className="custom-scrollbar flex-1 space-y-1 overflow-y-auto px-3 py-6">
+                <nav className="custom-scrollbar flex-1 space-y-1.5 overflow-y-auto px-3 py-5">
                     {menuItems.map((item) => {
                         const Icon = item.icon;
                         const isActive = location.pathname.startsWith(item.path);
@@ -56,35 +56,34 @@ export default function MainLayout() {
                             <button
                                 key={item.path}
                                 onClick={() => navigate(item.path)}
-                                className={`group flex w-full items-center rounded-lg px-3 py-2.5 transition-all duration-200 ${
+                                className={`group flex w-full items-center rounded-xl px-3 py-2.5 text-sm font-semibold transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-200 ${
                                     isActive
-                                        ? 'bg-primary-500/10 font-medium text-primary-400'
-                                        : 'text-adaptive-text-muted hover:bg-adaptive-panel-hover hover:text-adaptive-text'
+                                        ? 'bg-gradient-to-r from-blue-50 to-cyan-50 text-blue-700 shadow-[0_10px_28px_rgba(37,99,235,0.12)] ring-1 ring-blue-100'
+                                        : 'text-slate-500 hover:bg-white hover:text-slate-900 hover:shadow-sm'
                                 }`}
                             >
                                 <Icon
                                     className={`mr-3 h-5 w-5 ${
                                         isActive
-                                            ? 'text-primary-400'
-                                            : 'text-adaptive-text-muted group-hover:text-adaptive-text-muted'
+                                            ? 'text-blue-600'
+                                            : 'text-slate-400 group-hover:text-slate-500'
                                     }`}
                                 />
                                 {item.label}
-                                {isActive && <div className="ml-auto h-4 w-1 rounded-full bg-primary-500" />}
                             </button>
                         );
                     })}
                 </nav>
 
-                <div className="border-t border-adaptive-border p-4">
-                    <button className="mb-2 flex w-full items-center rounded-lg px-3 py-2 text-adaptive-text-muted transition-colors hover:bg-adaptive-panel-hover hover:text-adaptive-text">
-                        <Settings className="mr-3 h-5 w-5 text-adaptive-text-muted" />
+                <div className="border-t border-slate-100/80 bg-gradient-to-b from-white/40 to-slate-50/80 p-4">
+                    <button className="mb-2 flex w-full items-center rounded-xl px-3 py-2 text-sm font-semibold text-slate-500 transition-all hover:bg-white hover:text-slate-900 hover:shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-200">
+                        <Settings className="mr-3 h-5 w-5 text-slate-400" />
                         系统设置
                     </button>
 
-                    <div className="group mt-4 flex cursor-pointer items-center px-3 py-2">
-                        <div className="mr-3 h-8 w-8 rounded-full bg-gradient-to-tr from-primary-500 to-secondary-500 p-[2px]">
-                            <div className="flex h-full w-full items-center justify-center rounded-full border-2 border-adaptive-border bg-adaptive-panel">
+                    <div className="group mt-4 flex cursor-pointer items-center rounded-xl border border-white/80 bg-white/70 px-3 py-2 shadow-sm transition-all hover:-translate-y-0.5 hover:bg-white">
+                        <div className="mr-3 h-8 w-8 rounded-full bg-gradient-to-tr from-blue-600 via-cyan-500 to-emerald-400 p-[2px] shadow-sm">
+                            <div className="flex h-full w-full items-center justify-center rounded-full border-2 border-white bg-white">
                                 <span className="text-xs font-bold text-adaptive-text">OPC</span>
                             </div>
                         </div>
@@ -94,7 +93,7 @@ export default function MainLayout() {
                         </div>
                         <button
                             onClick={handleLogout}
-                            className="p-1 text-adaptive-text-muted transition-colors hover:text-red-400"
+                            className="p-1 text-slate-400 transition-colors hover:text-red-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-100"
                             title="退出登录"
                         >
                             <LogOut className="h-4 w-4" />
@@ -103,26 +102,26 @@ export default function MainLayout() {
                 </div>
             </aside>
 
-            <main className="relative flex min-w-0 flex-1 flex-col bg-adaptive-bg">
-                <header className="sticky top-0 z-10 flex h-16 items-center justify-between border-b border-adaptive-border bg-adaptive-panel/50 px-8 backdrop-blur-md">
-                    <div className="flex w-96 items-center rounded-lg border border-adaptive-border-light/50 bg-adaptive-panel/50 px-3 py-1.5 transition-all focus-within:border-primary-500/50 focus-within:ring-1 focus-within:ring-primary-500/50">
-                        <Search className="mr-2 h-4 w-4 text-adaptive-text-muted" />
+            <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-transparent before:pointer-events-none before:absolute before:inset-0 before:bg-[linear-gradient(to_right,rgba(37,99,235,0.045)_1px,transparent_1px),linear-gradient(to_bottom,rgba(20,184,166,0.04)_1px,transparent_1px)] before:bg-[size:44px_44px] before:[mask-image:linear-gradient(to_bottom,black,transparent_72%)]">
+                <header className="sticky top-0 z-10 flex h-16 items-center justify-between border-b border-white/70 bg-white/75 px-8 shadow-sm shadow-slate-200/50 backdrop-blur-xl">
+                    <div className="flex w-96 items-center rounded-2xl border border-white/80 bg-white/80 px-3 py-2 shadow-sm transition-all focus-within:border-blue-300 focus-within:bg-white focus-within:ring-4 focus-within:ring-blue-100/70">
+                        <Search className="mr-2 h-4 w-4 text-slate-400" />
                         <input
                             type="text"
                             placeholder="搜索政策、材料或园区..."
-                            className="w-full border-none bg-transparent text-sm text-adaptive-text placeholder:text-adaptive-text-muted focus:outline-none"
+                            className="w-full border-none bg-transparent text-sm font-semibold text-slate-700 placeholder:text-slate-400 focus:outline-none"
                         />
                     </div>
 
                     <div className="flex items-center gap-4">
-                        <button className="relative rounded-full p-2 text-adaptive-text-muted transition-colors hover:bg-adaptive-panel-hover hover:text-adaptive-text">
+                        <button className="relative rounded-full p-2 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-200">
                             <AlertCircle className="h-5 w-5" />
-                            <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full border border-adaptive-panel bg-cta-500" />
+                            <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full border border-white bg-amber-500" />
                         </button>
                     </div>
                 </header>
 
-                <div className="custom-scrollbar flex-1 overflow-auto p-8">
+                <div className="custom-scrollbar relative z-0 flex-1 overflow-auto p-6">
                     <Outlet />
                 </div>
             </main>

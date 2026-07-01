@@ -1,13 +1,16 @@
 from datetime import datetime, timezone
 import asyncio
 import json
+import logging
 import re
+from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import io
 
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response
 from openai import OpenAI
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,11 +25,31 @@ from app.models.material import Material
 from app.models.policy import Policy
 from app.models.user import User
 from app.schemas.achievement import AchievementResponse
-from app.schemas.application import ApplicationCreate, ApplicationMaterialGenerateRequest, ApplicationResponse, FeedbackRequest
+from app.schemas.application import (
+    ApplicationCreate,
+    ApplicationFormAnalyzeResponse,
+    ApplicationFormFillRequest,
+    ApplicationFormFillResponse,
+    ApplicationMaterialGenerateRequest,
+    ApplicationResponse,
+    FieldEvidenceFeedbackRequest,
+    FeedbackRequest,
+)
 from app.schemas.common import ResponseModel
+from app.services.application_form_analyzer import analyze_application_form_template
+from app.services.application_form_agent import OUTPUT_DIR, fill_policy_form_with_agent
+from app.services.application_form_filler import ROOT_DIR, _find_template, _template_path
+from app.services.material_group_review import build_material_group_review, format_material_group_source
+from app.services.policy_agent import (
+    _apply_material_candidate,
+    _field_material_candidate,
+    _material_source_detail_rows,
+    _suggest_material_for_field,
+)
 from app.utils.policy_cleaning import clean_policy_text, clean_policy_title
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 AMOUNT_ESTIMATE_VERSION = "v1"
 
 
@@ -73,61 +96,352 @@ def _list_from_json(value, keys: list[str]) -> list[str]:
     return []
 
 
-DEFAULT_REQUIRED_ITEMS = [
-    "申报主体基础信息表",
-    "营业执照或统一社会信用代码证明",
-    "项目/技术方案说明",
-    "近一年财务或经营情况证明",
-    "相关资质、知识产权或成果证明",
-    "信用承诺书",
-]
+def _is_real_application_material_item(text: str) -> bool:
+    normalized = re.sub(r"\s+", "", clean_policy_text(text) or "")
+    if not normalized:
+        return False
+    material_terms = [
+        "材料",
+        "申请表",
+        "申报表",
+        "汇总表",
+        "营业执照",
+        "报表",
+        "审计报告",
+        "证明",
+        "凭证",
+        "声明",
+        "承诺",
+        "证书",
+        "照片",
+        "报告",
+    ]
+    return any(term in normalized for term in material_terms)
 
 
-def _policy_required_items(policy: Policy) -> list[str]:
-    conditions = policy.conditions if isinstance(policy.conditions, dict) else {}
-    prerequisites = policy.prerequisites if isinstance(policy.prerequisites, dict) else {}
+def _is_qualification_or_process_item(text: str) -> bool:
+    normalized = re.sub(r"\s+", "", clean_policy_text(text) or "")
+    if not normalized:
+        return True
+    if _is_real_application_material_item(normalized):
+        return False
+    process_or_qualification_terms = [
+        "登记注册",
+        "独立法人",
+        "正常经营",
+        "认定申报要求",
+        "通过上海市企业服务云",
+        "企业服务云",
+        "网上填报",
+        "在线填报",
+        "申报入口",
+        "按通知要求",
+    ]
+    if normalized in {"中小企业", "小微企业", "企业"}:
+        return True
+    return any(term in normalized for term in process_or_qualification_terms)
+
+
+def _rows_to_material_specs(rows, *, category: str, required_only: bool = False) -> list[dict]:
+    if not isinstance(rows, list):
+        return []
+    items: list[dict] = []
+    for idx, row in enumerate(rows):
+        if isinstance(row, str):
+            text = row
+            raw_id = None
+        elif isinstance(row, dict):
+            if required_only and row.get("required") is False:
+                continue
+            text = row.get("name") or row.get("title") or row.get("text") or row.get("description")
+            raw_id = row.get("id")
+        else:
+            continue
+        if text and _is_real_application_material_item(str(text)):
+            items.append(
+                {
+                    "id": str(raw_id or f"{category}-{idx + 1}"),
+                    "name": str(text),
+                    "category": category,
+                }
+            )
+    return items
+
+
+def _policy_required_material_specs(policy: Policy) -> list[dict]:
     materials_required = policy.materials_required if isinstance(policy.materials_required, dict) else {}
     application_info = policy.application_info if isinstance(policy.application_info, dict) else {}
-    items = _list_from_json(conditions, ["required", "hard_requirements", "items", "conditions"])
-    items.extend(_list_from_json(prerequisites, ["qualification", "region", "business_status", "items", "required"]))
-    items.extend(_list_from_json(materials_required, ["items", "required", "materials", "checklist", "requirements"]))
-    items.extend(_list_from_json(application_info, ["材料清单", "申报材料", "materials", "required_materials"]))
+    attachments = application_info.get("attachments") if isinstance(application_info, dict) else None
+
+    items: list[dict] = []
+    for key in ("official_required", "officialRequired"):
+        items.extend(_rows_to_material_specs(materials_required.get(key), category="official_required", required_only=True))
 
     templates = materials_required.get("templates") if isinstance(materials_required, dict) else None
     if isinstance(templates, list):
-        for template in templates:
+        for idx, template in enumerate(templates):
             if isinstance(template, str):
-                items.append(template)
+                if _is_real_application_material_item(template):
+                    items.append({"id": f"application_template-{idx + 1}", "name": template, "category": "application_template"})
             elif isinstance(template, dict):
+                if template.get("required") is False:
+                    continue
                 name = template.get("name") or template.get("title") or template.get("description")
-                if name:
-                    items.append(str(name))
+                if name and _is_real_application_material_item(str(name)):
+                    items.append(
+                        {
+                            "id": str(template.get("id") or f"application_template-{idx + 1}"),
+                            "name": str(name),
+                            "category": "application_template",
+                            "attachment_index": _find_application_template_attachment_index(str(name), attachments),
+                        }
+                    )
 
     if not items:
-        title = clean_policy_title(policy.title, policy.original_text)
-        text = _json_text(policy.conditions) + _json_text(policy.materials_required) + (policy.original_text or "")
-        if any(word in text for word in ["联合", "协同", "合作", "联合体"]):
-            items.append("联合申报协议或合作证明")
-        if any(word in text for word in ["研发", "技术", "项目", "创新"]):
-            items.append("项目/技术方案说明")
-        if any(word in text for word in ["财务", "投入", "经费", "补贴", "资金"]):
-            items.append("财务或资金投入证明")
-        if any(word in text for word in ["知识产权", "专利", "软著", "成果"]):
-            items.append("知识产权或成果证明")
-        if not items:
-            items.extend(DEFAULT_REQUIRED_ITEMS)
-        if title and title != "未命名政策":
-            items.insert(0, f"《{title}》申报表或申请书")
+        fallback_items: list[str] = []
+        fallback_items.extend(_list_from_json(materials_required, ["required_materials", "materials", "checklist", "requirements"]))
+        fallback_items.extend(_list_from_json(application_info, ["材料清单", "申报材料", "materials", "required_materials"]))
+        items.extend(
+            {
+                "id": f"required_material-{idx + 1}",
+                "name": item,
+                "category": "required_material",
+            }
+            for idx, item in enumerate(fallback_items)
+            if _is_real_application_material_item(item)
+        )
 
     seen: set[str] = set()
-    unique: list[str] = []
+    unique: list[dict] = []
     for item in items:
-        cleaned = clean_policy_text(item) or ""
+        cleaned = clean_policy_text(item.get("name")) or ""
         normalized = re.sub(r"\s+", "", cleaned)
-        if normalized and normalized not in seen:
+        if normalized and normalized not in seen and not _is_qualification_or_process_item(cleaned):
             seen.add(normalized)
-            unique.append(cleaned.strip())
-    return unique[:16]
+            unique.append({**item, "name": cleaned.strip()})
+    return unique[:32]
+
+
+def _policy_required_items(policy: Policy) -> list[str]:
+    return [item["name"] for item in _policy_required_material_specs(policy)]
+
+
+def _material_match_labels(material: Material) -> list[str]:
+    labels = [material.file_name or "", material.material_type or "", material.category or ""]
+    extracted = material.extracted_data if isinstance(material.extracted_data, dict) else {}
+    for key in (
+        "material_template_name",
+        "material_template_id",
+        "source_summary",
+        "entity_name",
+        "project_name",
+    ):
+        value = extracted.get(key)
+        if value:
+            labels.append(str(value))
+    return [label for label in labels if label]
+
+
+def _normalize_material_match_text(value: str | None) -> str:
+    return re.sub(r"\s+", "", str(value or ""))
+
+
+def _sort_matching_materials(materials: list[Material]) -> list[Material]:
+    def priority(material: Material) -> int:
+        status = material.review_status or "uploaded"
+        if status in {"reviewing", "ocr_processing"}:
+            return 4
+        if status == "passed":
+            return 3
+        if status == "failed":
+            return 1
+        return 2
+
+    def sort_timestamp(material: Material) -> float:
+        sort_time = getattr(material, "updated_at", None) or material.created_at
+        return sort_time.timestamp() if sort_time else 0.0
+
+    return sorted(
+        materials,
+        key=lambda material: (
+            priority(material),
+            sort_timestamp(material),
+        ),
+        reverse=True,
+    )
+
+
+def _find_matching_materials(required_item: dict, materials: list[Material]) -> list[Material]:
+    template_id = str(required_item.get("id") or "")
+    if template_id:
+        matched: list[Material] = []
+        for material in materials:
+            extracted = material.extracted_data if isinstance(material.extracted_data, dict) else {}
+            if str(extracted.get("material_template_id") or "") == template_id:
+                matched.append(material)
+        if matched:
+            return _sort_matching_materials(matched)
+
+    if required_item.get("category") == "application_template":
+        return []
+
+    item_key = _normalize_material_match_text(str(required_item.get("name") or ""))
+    matched = []
+    seen_ids: set[str] = set()
+    for material in materials:
+        for label in _material_match_labels(material):
+            label_key = _normalize_material_match_text(label)
+            if item_key and label_key and (item_key in label_key or label_key in item_key):
+                if material.id not in seen_ids:
+                    matched.append(material)
+                    seen_ids.add(material.id)
+                break
+    return _sort_matching_materials(matched)
+
+
+def _attachment_file_available(attachment: dict) -> bool:
+    for key in ("converted_path", "local_path"):
+        raw_path = attachment.get(key)
+        if not raw_path:
+            continue
+        try:
+            _resolve_policy_attachment_path(str(raw_path))
+            return True
+        except HTTPException:
+            continue
+    return bool(attachment.get("downloaded") or attachment.get("url"))
+
+
+def _attachment_title_matches_material(title: str, material_name: str) -> bool:
+    title_key = re.sub(r"\s+", "", clean_policy_text(title) or "")
+    material_key = re.sub(r"\s+", "", clean_policy_text(material_name) or "")
+    if not title_key or not material_key:
+        return False
+    return title_key in material_key or material_key in title_key or "申请表" in title_key or "申报表" in title_key
+
+
+def _find_application_template_attachment_index(material_name: str, attachments) -> int | None:
+    if not isinstance(attachments, list):
+        return None
+    fallback_index: int | None = None
+    for idx, attachment in enumerate(attachments):
+        if not isinstance(attachment, dict):
+            continue
+        role = str(attachment.get("attachment_role") or "")
+        title = str(attachment.get("title") or attachment.get("file_name") or "")
+        if role == "application_form" and fallback_index is None:
+            fallback_index = idx
+        if role == "application_form" and _attachment_title_matches_material(title, material_name):
+            return idx
+        if attachment.get("fillable") is True and _attachment_title_matches_material(title, material_name):
+            return idx
+    return fallback_index
+
+
+def _find_application_template_attachment(policy: Policy, required_item: dict) -> tuple[int, dict] | None:
+    if required_item.get("category") != "application_template":
+        return None
+    application_info = policy.application_info if isinstance(policy.application_info, dict) else {}
+    attachments = application_info.get("attachments")
+    if not isinstance(attachments, list):
+        return None
+
+    raw_index = required_item.get("attachment_index")
+    if isinstance(raw_index, int) and 0 <= raw_index < len(attachments) and isinstance(attachments[raw_index], dict):
+        attachment = attachments[raw_index]
+        if _attachment_file_available(attachment):
+            return raw_index, attachment
+
+    found_index = _find_application_template_attachment_index(str(required_item.get("name") or ""), attachments)
+    if found_index is not None and 0 <= found_index < len(attachments) and isinstance(attachments[found_index], dict):
+        attachment = attachments[found_index]
+        if _attachment_file_available(attachment):
+            return found_index, attachment
+    return None
+
+
+def _checklist_status_for_materials(materials: list[Material], requirement_text: str = "") -> tuple[str, str, str]:
+    materials = _sort_matching_materials([material for material in materials if material])
+    if not materials:
+        return "missing", "", "请上传对应申报材料后重新生成"
+    if requirement_text:
+        source = format_material_group_source(materials)
+        group_review = build_material_group_review(materials, requirement_text)
+        group_status = group_review.get("status")
+        if group_status in {"reviewing", "ocr_processing"}:
+            return "warning", source, "材料正在核验，完成后会自动更新结果。"
+        if group_status == "passed":
+            return "ready", source, str(group_review.get("reason") or "")
+        if group_status == "failed":
+            return "warning", source, str(group_review.get("reason") or "材料核验未通过，请重新核验或继续补充。")
+    file_names = [material.file_name for material in materials if material.file_name]
+    source = (
+        f"已上传 {len(materials)} 份材料：{'、'.join(file_names[:3])}"
+        if len(materials) > 1
+        else f"已上传材料：{materials[0].file_name}"
+    )
+    statuses = [material.review_status or "uploaded" for material in materials]
+    if any(status in {"reviewing", "ocr_processing"} for status in statuses):
+        return "warning", source, "材料正在核验，完成后会自动更新状态"
+    if any(status == "passed" for status in statuses):
+        return "ready", source, ""
+    if any(status == "failed" for status in statuses):
+        return "warning", source, "材料核验未通过，请重新核验或继续补充"
+    return "warning", source, "材料已上传，建议完成核验后再生成正文"
+
+
+def _material_package_needs_rebuild(policy: Policy | None, material_package: dict | None) -> bool:
+    if not policy:
+        return False
+    required_items = _policy_required_items(policy)
+    if not required_items:
+        return False
+    if not isinstance(material_package, dict) or not material_package:
+        return True
+    checklist = material_package.get("checklist")
+    if not isinstance(checklist, list) or not checklist:
+        return True
+    names = [
+        str(item.get("name") or "")
+        for item in checklist
+        if isinstance(item, dict)
+    ]
+    if any(_is_qualification_or_process_item(name) for name in names):
+        return True
+    required_keys = [re.sub(r"\s+", "", item) for item in required_items]
+    name_keys = [re.sub(r"\s+", "", item) for item in names]
+    return not any(req and name and (req in name or name in req) for req in required_keys for name in name_keys)
+
+
+def _synced_material_package(
+    *,
+    policy: Policy,
+    material_package: dict | None,
+    materials: list[Material],
+    rebuild_notice: bool = False,
+) -> dict:
+    current = material_package if isinstance(material_package, dict) else {}
+    suggestions = current.get("smart_suggestions") if isinstance(current.get("smart_suggestions"), list) else None
+    if rebuild_notice:
+        suggestions = [
+            "已按官方材料清单重新整理，资格条件和填报流程不再作为申报材料项。",
+            "请先补齐缺失材料，再发起 AI 生成。",
+        ]
+    synced = _build_material_package(
+        policy=policy,
+        required_items=_policy_required_items(policy),
+        materials=materials,
+        evidence_check=current.get("evidence_check") if isinstance(current.get("evidence_check"), list) else None,
+        generated_documents=current.get("generated_documents") if isinstance(current.get("generated_documents"), list) else None,
+        smart_suggestions=suggestions,
+    )
+    for key in ("filled_forms", "generated_form_files", "pre_review_report", "field_evidence_feedback"):
+        if key in current:
+            synced[key] = current[key]
+    synced["id"] = current.get("id") or synced["id"]
+    synced["generated_at"] = current.get("generated_at") or synced["generated_at"]
+    synced["updated_at"] = datetime.now(timezone.utc).isoformat()
+    return synced
 
 
 def _build_material_package(
@@ -141,17 +455,34 @@ def _build_material_package(
     smart_suggestions: list | None = None,
 ) -> dict:
     title = clean_policy_title(policy.title, policy.original_text)
-    uploaded_names = [m.file_name for m in materials]
     if checklist is None:
         checklist = []
+        specs_by_name = {item["name"]: item for item in _policy_required_material_specs(policy)}
         for item in required_items:
-            matched = next((name for name in uploaded_names if item in name or name in item), None)
+            spec = specs_by_name.get(item) or {"id": "", "name": item, "category": "required_material"}
+            template_attachment = _find_application_template_attachment(policy, spec)
+            if template_attachment:
+                attachment_index, attachment = template_attachment
+                status = "ready"
+                source = f"官方模板已获取：{attachment.get('title') or attachment.get('file_name') or spec.get('name')}"
+                note = "可直接用于智能填写，无需重复上传"
+                matched_materials: list[Material] = []
+            else:
+                attachment_index = spec.get("attachment_index")
+                matched_materials = _find_matching_materials(spec, materials)
+                status, source, note = _checklist_status_for_materials(matched_materials, item)
             checklist.append(
                 {
+                    "id": spec.get("id"),
                     "name": item,
-                    "status": "ready" if matched else "missing",
-                    "source": f"已上传材料：{matched}" if matched else "",
-                    "note": "" if matched else "请上传对应佐证材料后重新生成",
+                    "category": spec.get("category"),
+                    "attachment_index": attachment_index,
+                    "status": status,
+                    "source": source,
+                    "note": note,
+                    "uploaded_material_ids": [material.id for material in matched_materials],
+                    "uploaded_file_names": [material.file_name for material in matched_materials],
+                    "uploaded_file_count": len(matched_materials),
                 }
             )
     return {
@@ -169,6 +500,153 @@ def _build_material_package(
             "正式提交前请以政策原文和官方申报系统要求为准。",
         ],
     }
+
+
+def _build_test_generated_documents(
+    *,
+    policy: Policy,
+    enterprise: Enterprise | None,
+    required_items: list[str],
+    missing_requirements: list[str],
+) -> list[dict]:
+    title = clean_policy_title(policy.title, policy.original_text)
+    enterprise_name = enterprise.name if enterprise and enterprise.name else "当前企业"
+    credit_code = enterprise.credit_code if enterprise and enterprise.credit_code else "待补充"
+    missing_text = "\n".join(
+        f"{idx + 1}. {item}" for idx, item in enumerate(missing_requirements or required_items)
+    ) or "暂无系统识别到的缺失项"
+
+    return [
+        {
+            "name": "测试版申报材料说明",
+            "content": (
+                "【测试草稿】本材料包仅用于流程联调和页面预览，不可直接用于正式提交。\n\n"
+                f"政策名称：{title}\n"
+                f"申报企业：{enterprise_name}\n"
+                f"统一社会信用代码：{credit_code}\n\n"
+                "当前仍存在缺失或未核验材料，正式申报前必须补齐并重新生成正式版本。"
+            ),
+        },
+        {
+            "name": "企业及项目情况说明（测试草稿）",
+            "content": (
+                "【测试草稿】\n\n"
+                f"{enterprise_name}拟根据《{title}》开展申报。"
+                "本说明根据当前企业画像、已上传材料和政策要求自动生成，"
+                "缺失事实以占位方式提示，待补齐材料后应重新生成正式正文。\n\n"
+                "一、企业基本情况\n"
+                f"企业名称：{enterprise_name}\n"
+                f"统一社会信用代码：{credit_code}\n\n"
+                "二、申报基础\n"
+                "企业已完成部分资格与材料核验，剩余材料见缺口清单。\n\n"
+                "三、测试提示\n"
+                "本段落不代表最终申报内容，正式提交前请以官方申报系统和政策原文为准。"
+            ),
+        },
+        {
+            "name": "佐证材料缺口清单（测试草稿）",
+            "content": (
+                "【测试草稿】以下材料尚未齐备或尚未通过核验，正式提交前需要补齐：\n\n"
+                f"{missing_text}\n\n"
+                "补齐后请重新生成正式申报材料包。"
+            ),
+        },
+    ]
+
+
+def _build_incomplete_test_material_package(
+    *,
+    policy: Policy,
+    enterprise: Enterprise | None,
+    required_items: list[str],
+    materials: list[Material],
+    missing_requirements: list[str],
+    evidence_check: list | None = None,
+    checklist: list | None = None,
+) -> dict:
+    generated_documents = _build_test_generated_documents(
+        policy=policy,
+        enterprise=enterprise,
+        required_items=required_items,
+        missing_requirements=missing_requirements,
+    )
+    package = _build_material_package(
+        policy=policy,
+        required_items=required_items,
+        materials=materials,
+        evidence_check=evidence_check,
+        checklist=checklist,
+        generated_documents=generated_documents,
+        smart_suggestions=[
+            "测试生成：当前材料未齐备，生成内容仅用于流程联调。",
+            "正式提交前必须补齐缺失材料并重新生成正式版本。",
+            *[f"待补：{item}" for item in missing_requirements[:5]],
+        ],
+    )
+    package["test_draft"] = True
+    package["allow_incomplete"] = True
+    package["missing_requirements"] = missing_requirements
+    return package
+
+
+async def _attach_test_filled_application_form(
+    *,
+    policy: Policy,
+    enterprise: Enterprise | None,
+    materials: list[Material],
+    material_package: dict,
+) -> dict:
+    if not enterprise:
+        material_package.setdefault("smart_suggestions", []).insert(0, "未找到企业画像，暂不能生成官网申报表测试填写版。")
+        return material_package
+
+    fill_result: dict | None = None
+    agent_error: str | None = None
+    try:
+        fill_result = await fill_policy_form_with_agent(
+            policy=policy,
+            enterprise=enterprise,
+            materials=materials,
+            allow_placeholders=True,
+            field_feedback_rows=material_package.get("field_evidence_feedback") if isinstance(material_package.get("field_evidence_feedback"), list) else [],
+        )
+    except Exception as exc:
+        agent_error = str(exc)
+
+    if not fill_result:
+        reason = f"多智能体填表未完成：{agent_error or '未返回可用填表结果'}"
+        material_package.setdefault("smart_suggestions", []).insert(0, reason)
+        material_package.setdefault("filled_forms", [])
+        material_package.setdefault("generated_form_files", [])
+        return material_package
+
+    filled_forms = list(material_package.get("filled_forms") or [])
+    filled_forms.append(
+        {
+            "template_title": fill_result["template_title"],
+            "template_role": fill_result["template_role"],
+            "status": fill_result["status"],
+            "message": f"测试生成：{fill_result['message']}",
+            "filled_fields_count": fill_result["filled_fields_count"],
+            "pending_fields_count": fill_result["pending_fields_count"],
+            "agent_mode": fill_result.get("agent_mode"),
+            "confidence": fill_result.get("confidence"),
+            "filled_fields": fill_result.get("filled_fields"),
+            "need_user_confirm_fields": fill_result.get("need_user_confirm_fields"),
+            "evidence_report": fill_result.get("evidence_report"),
+            "generated_files": fill_result["generated_files"],
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "test_draft": True,
+        }
+    )
+    material_package["filled_forms"] = filled_forms
+    material_package["generated_form_files"] = fill_result["generated_files"]
+    material_package["updated_at"] = datetime.now(timezone.utc).isoformat()
+    material_package.setdefault("smart_suggestions", []).insert(
+        0,
+        f"已生成官网申报表测试填写版：{fill_result['template_title']}。缺失字段请按报告补齐后重新生成正式版。",
+    )
+    return material_package
 
 
 async def _upsert_application_shell(
@@ -696,6 +1174,31 @@ async def generate_application_material(
     ).scalars().all()
     required_items = _policy_required_items(policy)
     if not materials:
+        if body.allow_incomplete and required_items:
+            material_package = _build_incomplete_test_material_package(
+                policy=policy,
+                enterprise=enterprise,
+                required_items=required_items,
+                materials=[],
+                missing_requirements=required_items,
+            )
+            material_package = await _attach_test_filled_application_form(
+                policy=policy,
+                enterprise=enterprise,
+                materials=[],
+                material_package=material_package,
+            )
+            app = await _upsert_application_shell(
+                db=db,
+                current_user=current_user,
+                body=body,
+                policy=policy,
+                enterprise=enterprise,
+                material_package=material_package,
+                status="draft",
+            )
+            return ResponseModel(data=_to_application_response(app, policy), message="已生成测试草稿，缺失材料需补齐后再正式提交")
+
         material_package = _build_material_package(policy=policy, required_items=required_items, materials=[])
         app = await _upsert_application_shell(
             db=db,
@@ -714,6 +1217,31 @@ async def generate_application_material(
     try:
         package = await _llm_generate_material_package(policy, enterprise, list(materials), required_items)
     except HTTPException as exc:
+        if body.allow_incomplete:
+            material_package = _build_incomplete_test_material_package(
+                policy=policy,
+                enterprise=enterprise,
+                required_items=required_items,
+                materials=list(materials),
+                missing_requirements=required_items,
+            )
+            material_package = await _attach_test_filled_application_form(
+                policy=policy,
+                enterprise=enterprise,
+                materials=list(materials),
+                material_package=material_package,
+            )
+            app = await _upsert_application_shell(
+                db=db,
+                current_user=current_user,
+                body=body,
+                policy=policy,
+                enterprise=enterprise,
+                material_package=material_package,
+                status="draft",
+            )
+            return ResponseModel(data=_to_application_response(app, policy), message=f"已生成测试草稿，AI 正式生成暂不可用：{exc.detail}")
+
         material_package = _build_material_package(
             policy=policy,
             required_items=required_items,
@@ -747,6 +1275,33 @@ async def generate_application_material(
 
     if missing_requirements:
         checklist = package.get("checklist") if isinstance(package.get("checklist"), list) else None
+        if body.allow_incomplete:
+            material_package = _build_incomplete_test_material_package(
+                policy=policy,
+                enterprise=enterprise,
+                required_items=required_items,
+                materials=list(materials),
+                missing_requirements=missing_requirements,
+                evidence_check=evidence_check,
+                checklist=checklist,
+            )
+            material_package = await _attach_test_filled_application_form(
+                policy=policy,
+                enterprise=enterprise,
+                materials=list(materials),
+                material_package=material_package,
+            )
+            app = await _upsert_application_shell(
+                db=db,
+                current_user=current_user,
+                body=body,
+                policy=policy,
+                enterprise=enterprise,
+                material_package=material_package,
+                status="draft",
+            )
+            return ResponseModel(data=_to_application_response(app, policy), message="已生成测试草稿，缺失材料需补齐后再正式提交")
+
         material_package = _build_material_package(
             policy=policy,
             required_items=required_items,
@@ -857,6 +1412,541 @@ async def generate_application_material(
     return ResponseModel(data=_to_application_response(app, policy, computed), message="申报材料生成成功")
 
 
+@router.post("/policy/{policy_id}/fill-form", response_model=ResponseModel[ApplicationFormFillResponse])
+async def fill_policy_application_form(
+    policy_id: str,
+    body: ApplicationFormFillRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    policy = (
+        await db.execute(select(Policy).where(Policy.id == policy_id))
+    ).scalar_one_or_none()
+    if not policy:
+        raise HTTPException(status_code=404, detail="政策不存在")
+
+    if body.entity_type != "enterprise":
+        raise HTTPException(status_code=400, detail="当前版本仅支持企业画像自动填报")
+
+    enterprise_query = select(Enterprise).where(Enterprise.user_id == current_user.id)
+    if body.entity_id:
+        enterprise_query = enterprise_query.where(Enterprise.id == body.entity_id)
+    enterprise = (await db.execute(enterprise_query)).scalar_one_or_none()
+    if not enterprise:
+        raise HTTPException(status_code=404, detail="企业画像不存在")
+
+    materials = (
+        await db.execute(
+            select(Material).where(
+                Material.user_id == current_user.id,
+                Material.entity_id == enterprise.id,
+                Material.entity_type == "enterprise",
+            )
+        )
+    ).scalars().all()
+
+    existing = (
+        await db.execute(
+            select(Application).where(
+                Application.user_id == current_user.id,
+                Application.entity_id == enterprise.id,
+                Application.entity_type == "enterprise",
+                Application.policy_id == policy.id,
+            )
+        )
+    ).scalar_one_or_none()
+    existing_package = existing.material_package if existing and isinstance(existing.material_package, dict) else {}
+    field_feedback_rows = existing_package.get("field_evidence_feedback") if isinstance(existing_package.get("field_evidence_feedback"), list) else []
+
+    try:
+        fill_result = await fill_policy_form_with_agent(
+            policy=policy,
+            enterprise=enterprise,
+            materials=list(materials),
+            attachment_url=body.attachment_url,
+            attachment_title=body.attachment_title,
+            allow_placeholders=True,
+            field_feedback_rows=field_feedback_rows,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Failed to fill application form for policy %s", policy_id)
+        raise HTTPException(status_code=500, detail=f"智能填写执行失败：{exc}") from exc
+
+    app = existing or Application(
+        id=uuid4().hex,
+        user_id=current_user.id,
+        entity_id=enterprise.id,
+        entity_type="enterprise",
+        policy_id=policy.id,
+    )
+    if not existing:
+        db.add(app)
+
+    material_package = dict(app.material_package or {})
+    if not material_package:
+        material_package = _build_material_package(
+            policy=policy,
+            required_items=_policy_required_items(policy),
+            materials=list(materials),
+        )
+    filled_forms = list(material_package.get("filled_forms") or [])
+    filled_forms.append(
+        {
+            "template_title": fill_result["template_title"],
+            "template_role": fill_result["template_role"],
+            "status": fill_result["status"],
+            "message": fill_result["message"],
+            "filled_fields_count": fill_result["filled_fields_count"],
+            "pending_fields_count": fill_result["pending_fields_count"],
+            "agent_mode": fill_result.get("agent_mode"),
+            "confidence": fill_result.get("confidence"),
+            "filled_fields": fill_result.get("filled_fields"),
+            "need_user_confirm_fields": fill_result.get("need_user_confirm_fields"),
+            "evidence_report": fill_result.get("evidence_report"),
+            "generated_files": fill_result["generated_files"],
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+        }
+    )
+    material_package["filled_forms"] = filled_forms
+    material_package["generated_form_files"] = fill_result["generated_files"]
+    material_package["updated_at"] = datetime.now(timezone.utc).isoformat()
+    app.material_package = material_package
+    app.status = "draft"
+    app.progress_logs = {
+        "logs": [
+            {
+                "time": datetime.now(timezone.utc).isoformat(),
+                "action": "智能填写官网申报表",
+                "message": f"已基于企业画像和 {len(materials)} 份上传材料填写《{fill_result['template_title']}》",
+            }
+        ]
+    }
+
+    try:
+        await db.commit()
+        await db.refresh(app)
+    except Exception as exc:
+        await db.rollback()
+        logger.exception("Failed to save generated application form for policy %s", policy_id)
+        raise HTTPException(status_code=500, detail=f"智能填写文件已生成，但保存申报记录失败：{exc}") from exc
+
+    try:
+        response = ApplicationFormFillResponse(
+            application_id=app.id,
+            status=fill_result["status"],
+            message=fill_result["message"],
+            template_title=fill_result["template_title"],
+            template_role=fill_result["template_role"],
+            filled_fields_count=fill_result["filled_fields_count"],
+            pending_fields_count=fill_result["pending_fields_count"],
+            agent_mode=fill_result.get("agent_mode"),
+            confidence=fill_result.get("confidence"),
+            filled_fields=fill_result.get("filled_fields") or [],
+            need_user_confirm_fields=fill_result.get("need_user_confirm_fields") or [],
+            evidence_report=fill_result.get("evidence_report"),
+            generated_files=fill_result["generated_files"],
+        )
+    except Exception as exc:
+        logger.exception("Failed to build fill-form response for policy %s", policy_id)
+        raise HTTPException(status_code=500, detail=f"智能填写结果组装失败：{exc}") from exc
+    return ResponseModel(data=response, message=fill_result["message"])
+
+
+@router.get("/generated-files/{file_id}/download")
+async def download_generated_application_file(
+    file_id: str,
+    current_user: User = Depends(get_current_user),
+):
+    _ = current_user
+    base_dir = OUTPUT_DIR.resolve()
+    safe_name = Path(file_id).name
+    file_path = (base_dir / safe_name).resolve()
+    if file_path != base_dir and base_dir not in file_path.parents:
+        raise HTTPException(status_code=400, detail="非法文件路径")
+    if not file_path.exists() or not file_path.is_file():
+        raise HTTPException(status_code=404, detail="生成文件不存在")
+    return FileResponse(path=file_path, filename=file_path.name)
+
+
+def _resolve_policy_attachment_path(raw_path: str) -> Path:
+    path = Path(raw_path)
+    if not path.is_absolute():
+        path = ROOT_DIR / path
+    resolved = path.resolve()
+    root = ROOT_DIR.resolve()
+    if resolved != root and root not in resolved.parents:
+        raise HTTPException(status_code=400, detail="非法附件路径")
+    return resolved
+
+
+def _flatten_profile_dict(value: Any, prefix: str = "") -> list[tuple[str, str]]:
+    rows: list[tuple[str, str]] = []
+    if isinstance(value, dict):
+        for key, item in value.items():
+            label = f"{prefix}.{key}" if prefix else str(key)
+            rows.extend(_flatten_profile_dict(item, label))
+    elif isinstance(value, list):
+        for idx, item in enumerate(value[:20]):
+            rows.extend(_flatten_profile_dict(item, f"{prefix}.{idx}" if prefix else str(idx)))
+    elif value not in (None, ""):
+        rows.append((prefix, str(value)))
+    return rows
+
+
+def _profile_value_for_field(enterprise: Enterprise | None, label: str) -> tuple[str, str] | None:
+    if not enterprise:
+        return None
+    normalized = re.sub(r"\s+", "", label or "")
+    direct_rules: list[tuple[str, str, str]] = [
+        (r"企业名称|申报单位|单位名称|公司名称", "企业名称", enterprise.name),
+        (r"统一社会信用代码|信用代码", "统一社会信用代码", enterprise.credit_code or ""),
+    ]
+    for pattern, source_label, value in direct_rules:
+        if value and re.search(pattern, normalized):
+            return source_label, str(value)
+
+    profile_parts = [
+        enterprise.basic_info,
+        enterprise.operation_data,
+        enterprise.certifications,
+        enterprise.intellectual_property,
+        enterprise.ai_compliance,
+        enterprise.general_compliance,
+        enterprise.opc_info,
+        enterprise.implicit_tags,
+        enterprise.policy_history,
+    ]
+    rows: list[tuple[str, str]] = []
+    for part in profile_parts:
+        rows.extend(_flatten_profile_dict(part))
+
+    label_key = re.sub(r"[\s\W_]+", "", label or "", flags=re.U).lower()
+    if not label_key:
+        return None
+    for key, value in rows:
+        key_tail = str(key).split(".")[-1]
+        key_norm = re.sub(r"[\s\W_]+", "", key_tail, flags=re.U).lower()
+        if key_norm and (key_norm in label_key or label_key in key_norm):
+            return key_tail, value
+    return None
+
+
+def _feedback_rows_for_application(application: Application | None) -> list[dict[str, Any]]:
+    package = application.material_package if application and isinstance(application.material_package, dict) else {}
+    rows = package.get("field_evidence_feedback")
+    return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+
+
+def _feedback_index(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    index: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        for key in (row.get("target_id"), row.get("field_label")):
+            text = str(key or "").strip()
+            if text:
+                index[text] = row
+    return index
+
+
+def _analysis_field_id(section_index: int, field_index: int, field: dict[str, Any]) -> str:
+    source_ref = str(field.get("source_ref") or "").strip()
+    if source_ref:
+        return f"analysis:{source_ref}"
+    label = re.sub(r"\s+", "", str(field.get("label") or ""))[:40] or f"field-{field_index}"
+    return f"analysis:s{section_index + 1}:f{field_index + 1}:{label}"
+
+
+def _is_analysis_image_field(field: dict[str, Any]) -> bool:
+    text = " ".join(str(field.get(key) or "") for key in ("label", "field_type", "source_hint", "row_context"))
+    return bool(re.search(r"image|photo|照片|图片|图像|LOGO|logo|经营场所|场所照片|产品照片|截图", text))
+
+
+def _build_prefill_field_evidence_matrix(
+    *,
+    policy: Policy,
+    analysis: dict[str, Any],
+    enterprise: Enterprise | None,
+    materials: list[Material],
+    application: Application | None,
+) -> dict[str, Any]:
+    material_rows = _material_source_detail_rows(materials)
+    feedback_rows = _feedback_rows_for_application(application)
+    existing_feedback = _feedback_index(feedback_rows)
+    items: list[dict[str, Any]] = []
+
+    sections = analysis.get("sections") if isinstance(analysis.get("sections"), list) else []
+    for section_index, section in enumerate(sections):
+        if not isinstance(section, dict):
+            continue
+        fields = section.get("fields") if isinstance(section.get("fields"), list) else []
+        for field_index, field in enumerate(fields):
+            if not isinstance(field, dict):
+                continue
+            label = str(field.get("label") or "").strip()
+            if not label:
+                continue
+            target_id = _analysis_field_id(section_index, field_index, field)
+            source_hint = str(field.get("source_hint") or "")
+            row_context = str(field.get("row_context") or field.get("source_ref") or "")
+            is_image = _is_analysis_image_field(field)
+            item = {
+                "id": f"prefill-field-{len(items) + 1}",
+                "target_id": target_id,
+                "field_label": label,
+                "status": "missing",
+                "status_label": "图片待上传" if is_image else "缺少可填依据",
+                "value": "",
+                "source_type": "none",
+                "source_name": "",
+                "evidence": source_hint or row_context,
+                "confidence": field.get("confidence") if isinstance(field.get("confidence"), (int, float)) else None,
+                "suggested_material": _suggest_material_for_field(label, source_hint or row_context),
+                "material_state": "missing",
+                "suggested_upload": True,
+                "action": "上传或补充该字段对应材料后，再执行智能填表。",
+            }
+
+            profile_value = _profile_value_for_field(enterprise, label)
+            if profile_value and not is_image:
+                source_label, value = profile_value
+                item.update(
+                    {
+                        "status": "located",
+                        "status_label": "企业画像可填",
+                        "value": value,
+                        "source_type": "enterprise_profile",
+                        "source_name": source_label,
+                        "evidence": f"企业画像字段：{source_label}",
+                        "suggested_material": "",
+                        "material_state": "profile",
+                        "suggested_upload": False,
+                        "action": "请核对企业画像中的结构化值；确认无误后可直接用于填表。",
+                    }
+                )
+            else:
+                candidate = _field_material_candidate(label, f"{source_hint} {row_context}", material_rows)
+                if candidate:
+                    item["status"] = "needs_confirm"
+                    item["status_label"] = "已有候选材料"
+                    item = _apply_material_candidate(item, candidate, missing_hint=source_hint or row_context)
+
+            feedback = existing_feedback.get(target_id) or existing_feedback.get(label)
+            if feedback:
+                item["feedback_status"] = str(feedback.get("status") or "")
+                item["feedback_note"] = str(feedback.get("note") or "")
+                if item["feedback_status"] == "not_required":
+                    item["status"] = "not_required"
+                    item["status_label"] = "用户标记无需填写"
+                    item["action"] = "该字段已被用户标记无需填写，智能填表时会跳过。"
+                elif item["feedback_status"] == "source_wrong":
+                    item["status"] = "missing"
+                    item["status_label"] = "来源被用户否定"
+                    item["action"] = "请重新上传或选择能证明该字段的材料。"
+                elif item["feedback_status"] == "source_correct":
+                    item["status"] = "located"
+                    item["status_label"] = "已确认采用"
+                    item["action"] = "用户已确认该候选来源正确，下一次智能填表将正式采用。"
+
+            items.append(item)
+
+    summary = {
+        "total": len(items),
+        "located": sum(1 for item in items if item["status"] in {"located", "image"}),
+        "missing": sum(1 for item in items if item["status"] == "missing"),
+        "needs_confirm": sum(1 for item in items if item["status"] == "needs_confirm"),
+        "image": sum(1 for item in items if item["status_label"].startswith("图片") or re.search(r"照片|图片|LOGO|logo|经营场所", item["field_label"])),
+        "uploaded_candidates": sum(1 for item in items if item.get("material_state") in {"uploaded_verified", "uploaded_unverified"}),
+    }
+    return {
+        "application_id": application.id if application else None,
+        "policy_id": policy.id,
+        "policy_title": clean_policy_title(policy.title, policy.original_text),
+        "template_title": analysis.get("template_title"),
+        "message": "申报表字段已预解析，以下为填表前证据诊断。",
+        "summary": summary,
+        "feedback_count": len(feedback_rows),
+        "items": items[:120],
+    }
+
+
+async def _load_prefill_context(
+    *,
+    db: AsyncSession,
+    current_user: User,
+    policy: Policy,
+) -> tuple[Enterprise | None, list[Material], Application | None]:
+    enterprise = (
+        await db.execute(select(Enterprise).where(Enterprise.user_id == current_user.id))
+    ).scalar_one_or_none()
+    if not enterprise:
+        return None, [], None
+
+    materials = (
+        await db.execute(
+            select(Material).where(
+                Material.user_id == current_user.id,
+                Material.entity_id == enterprise.id,
+                Material.entity_type == "enterprise",
+            )
+        )
+    ).scalars().all()
+    application = (
+        await db.execute(
+            select(Application).where(
+                Application.user_id == current_user.id,
+                Application.entity_id == enterprise.id,
+                Application.entity_type == "enterprise",
+                Application.policy_id == policy.id,
+            )
+        )
+    ).scalar_one_or_none()
+    return enterprise, list(materials), application
+
+
+@router.get("/policy/{policy_id}/attachments/{attachment_index}/download")
+async def download_policy_attachment(
+    policy_id: str,
+    attachment_index: int,
+    prefer_converted: bool = True,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    _ = current_user
+    policy = (
+        await db.execute(select(Policy).where(Policy.id == policy_id))
+    ).scalar_one_or_none()
+    if not policy:
+        raise HTTPException(status_code=404, detail="政策不存在")
+
+    application_info = policy.application_info or {}
+    attachments = application_info.get("attachments")
+    if not isinstance(attachments, list):
+        raise HTTPException(status_code=404, detail="该政策没有可下载附件")
+    if attachment_index < 0 or attachment_index >= len(attachments):
+        raise HTTPException(status_code=404, detail="附件不存在")
+
+    attachment = attachments[attachment_index]
+    if not isinstance(attachment, dict):
+        raise HTTPException(status_code=404, detail="附件数据异常")
+
+    candidates: list[str] = []
+    if prefer_converted and attachment.get("converted_path"):
+        candidates.append(str(attachment["converted_path"]))
+    if attachment.get("local_path"):
+        candidates.append(str(attachment["local_path"]))
+    if not prefer_converted and attachment.get("converted_path"):
+        candidates.append(str(attachment["converted_path"]))
+
+    for raw_path in candidates:
+        file_path = _resolve_policy_attachment_path(raw_path)
+        if file_path.exists() and file_path.is_file():
+            return FileResponse(path=file_path, filename=file_path.name)
+
+    raise HTTPException(status_code=404, detail="本地附件文件不存在，请重新爬取并下载附件")
+
+
+@router.get("/policy/{policy_id}/form/analyze", response_model=ResponseModel[ApplicationFormAnalyzeResponse])
+async def analyze_default_policy_application_form(
+    policy_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    _ = current_user
+    policy = (
+        await db.execute(select(Policy).where(Policy.id == policy_id))
+    ).scalar_one_or_none()
+    if not policy:
+        raise HTTPException(status_code=404, detail="政策不存在")
+
+    attachment = _find_template(policy, None, None)
+    if not attachment:
+        raise HTTPException(status_code=404, detail="未找到可解析的官方申报表模板")
+
+    template_path = _template_path(attachment)
+    if not template_path or not template_path.exists() or not template_path.is_file():
+        raise HTTPException(status_code=404, detail="申报表模板尚未下载或转换，请先重新爬取附件")
+
+    try:
+        result = await analyze_application_form_template(
+            policy=policy,
+            attachment=attachment,
+            template_path=template_path,
+        )
+        enterprise, materials, application = await _load_prefill_context(db=db, current_user=current_user, policy=policy)
+        result["field_evidence_matrix"] = _build_prefill_field_evidence_matrix(
+            policy=policy,
+            analysis=result,
+            enterprise=enterprise,
+            materials=materials,
+            application=application,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Failed to analyze default application form for policy %s", policy_id)
+        raise HTTPException(status_code=500, detail=f"申报表解析失败：{exc}") from exc
+
+    return ResponseModel(data=ApplicationFormAnalyzeResponse(**result), message="申报表解析完成")
+
+
+@router.get("/policy/{policy_id}/attachments/{attachment_index}/analyze", response_model=ResponseModel[ApplicationFormAnalyzeResponse])
+async def analyze_policy_attachment_form(
+    policy_id: str,
+    attachment_index: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    _ = current_user
+    policy = (
+        await db.execute(select(Policy).where(Policy.id == policy_id))
+    ).scalar_one_or_none()
+    if not policy:
+        raise HTTPException(status_code=404, detail="政策不存在")
+
+    application_info = policy.application_info or {}
+    attachments = application_info.get("attachments")
+    if not isinstance(attachments, list):
+        raise HTTPException(status_code=404, detail="该政策没有可解析附件")
+    if attachment_index < 0 or attachment_index >= len(attachments):
+        raise HTTPException(status_code=404, detail="附件不存在")
+
+    attachment = attachments[attachment_index]
+    if not isinstance(attachment, dict):
+        raise HTTPException(status_code=404, detail="附件数据异常")
+
+    raw_path = attachment.get("converted_path") or attachment.get("local_path")
+    if not raw_path:
+        raise HTTPException(status_code=400, detail="该附件还没有下载到本地，无法解析")
+    template_path = _resolve_policy_attachment_path(str(raw_path))
+    if not template_path.exists() or not template_path.is_file():
+        raise HTTPException(status_code=404, detail="本地附件文件不存在，请重新爬取并下载附件")
+
+    try:
+        result = await analyze_application_form_template(
+            policy=policy,
+            attachment=attachment,
+            template_path=template_path,
+        )
+        enterprise, materials, application = await _load_prefill_context(db=db, current_user=current_user, policy=policy)
+        result["field_evidence_matrix"] = _build_prefill_field_evidence_matrix(
+            policy=policy,
+            analysis=result,
+            enterprise=enterprise,
+            materials=materials,
+            application=application,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Failed to analyze application form for policy %s", policy_id)
+        raise HTTPException(status_code=500, detail=f"申报表解析失败：{exc}") from exc
+
+    return ResponseModel(data=ApplicationFormAnalyzeResponse(**result), message="申报表解析完成")
+
+
 @router.get("/{application_id}", response_model=ResponseModel[ApplicationResponse])
 async def get_application(
     application_id: str,
@@ -877,6 +1967,26 @@ async def get_application(
         enterprise = (
             await db.execute(select(Enterprise).where(Enterprise.id == app.entity_id))
         ).scalar_one_or_none()
+    if policy:
+        current_package = app.material_package if isinstance(app.material_package, dict) else None
+        needs_rebuild = _material_package_needs_rebuild(policy, current_package)
+        materials = (
+            await db.execute(
+                select(Material).where(
+                    Material.user_id == current_user.id,
+                    Material.entity_id == app.entity_id,
+                    Material.entity_type == app.entity_type,
+                )
+            )
+        ).scalars().all()
+        app.material_package = _synced_material_package(
+            policy=policy,
+            material_package=current_package,
+            materials=list(materials),
+            rebuild_notice=needs_rebuild,
+        )
+        await db.commit()
+        await db.refresh(app)
     computed = _estimate_application_amount(app, policy, enterprise)
     return ResponseModel(data=_to_application_response(app, policy, computed))
 
@@ -949,6 +2059,47 @@ async def submit_feedback(
 
     await db.commit()
     return ResponseModel(message="反馈提交成功")
+
+
+@router.post("/{application_id}/field-feedback", response_model=ResponseModel)
+async def submit_field_evidence_feedback(
+    application_id: str,
+    body: FieldEvidenceFeedbackRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    result = await db.execute(
+        select(Application).where(Application.id == application_id, Application.user_id == current_user.id)
+    )
+    app = result.scalar_one_or_none()
+    if not app:
+        raise HTTPException(status_code=404, detail="申报记录不存在")
+
+    package = dict(app.material_package or {})
+    raw_rows = package.get("field_evidence_feedback")
+    feedback_rows = [row for row in raw_rows if isinstance(row, dict)] if isinstance(raw_rows, list) else []
+    row = body.model_dump()
+    row.update(
+        {
+            "id": uuid4().hex,
+            "application_id": app.id,
+            "policy_id": app.policy_id,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+    )
+    feedback_rows.append(row)
+    package["field_evidence_feedback"] = feedback_rows[-200:]
+    package["updated_at"] = datetime.now(timezone.utc).isoformat()
+    app.material_package = package
+
+    await db.commit()
+    return ResponseModel(
+        data={
+            "application_id": app.id,
+            "feedback_count": len(package["field_evidence_feedback"]),
+        },
+        message="字段证据反馈已保存",
+    )
 
 
 @router.get("/{application_id}/progress", response_model=ResponseModel)
