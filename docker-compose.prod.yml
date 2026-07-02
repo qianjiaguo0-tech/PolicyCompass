@@ -25,6 +25,9 @@ services:
       - "8001:8000"
     volumes:
       - uploads:/app/uploads
+      - backend_ocr_cache:/app/.ocr_cache
+    environment:
+      PADDLE_PDX_CACHE_HOME: /app/.ocr_cache
     depends_on:
       - postgres
     restart: unless-stopped
@@ -69,5 +72,6 @@ services:
 volumes:
   postgres_data:
   uploads:
+  backend_ocr_cache:
   caddy_data:
   caddy_config:
