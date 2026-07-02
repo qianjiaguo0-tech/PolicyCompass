@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 from datetime import datetime
@@ -12,7 +13,24 @@ from app.models.enterprise import Enterprise
 from app.models.material import Material
 from app.models.policy import Policy
 
-ROOT_DIR = Path(__file__).resolve().parents[3]
+
+def _discover_root_dir() -> Path:
+    env_root = os.getenv("POLICYCOMPASS_ROOT")
+    if env_root:
+        return Path(env_root).expanduser().resolve()
+
+    here = Path(__file__).resolve()
+    candidates = [Path.cwd(), *here.parents]
+    for candidate in candidates:
+        if (candidate / "data" / "policies").exists():
+            return candidate.resolve()
+    for candidate in candidates:
+        if (candidate / "backend").exists() and (candidate / "frontend").exists():
+            return candidate.resolve()
+    return here.parents[3].resolve()
+
+
+ROOT_DIR = _discover_root_dir()
 OUTPUT_DIR = ROOT_DIR / "data" / "policies" / "filled_applications"
 
 FILLABLE_ROLES = {"application_form", "summary_table", "commitment_letter"}

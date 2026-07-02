@@ -28,6 +28,7 @@ services:
       - backend_ocr_cache:/app/.ocr_cache
       - ./data/policies:/app/data/policies
     environment:
+      POLICYCOMPASS_ROOT: /app
       PADDLE_PDX_CACHE_HOME: /app/.ocr_cache
     depends_on:
       - postgres
