@@ -2917,8 +2917,10 @@ def _insert_images_into_cell(cell, decision: dict[str, Any]) -> int:
 def _appendix_image_material_candidates(materials: list[Material], max_candidates: int = 12) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for material in materials:
-        if not _image_source_for_material(material):
+        source = _image_source_for_material(material)
+        if not source:
             continue
+        source_path, source_type = source
         material_text = "\n".join(
             _clean_text(item, 1200)
             for item in [
@@ -2952,9 +2954,21 @@ def _appendix_image_material_candidates(materials: list[Material], max_candidate
         if not intents and Path(str(material.file_name or "")).suffix.lower() in IMAGE_INSERT_EXTS:
             intents.append(("上传图片佐证", ["照片", "图片", "截图"], 60))
         if not intents:
+            suffix = source_path.suffix.lower()
+            fallback_keywords = [
+                _clean_text(material.material_type),
+                _clean_text(material.category),
+                _clean_text(material.file_name),
+            ]
+            fallback_keywords = [item for item in fallback_keywords if item]
+            if suffix in IMAGE_INSERT_EXTS:
+                intents.append(("上传图片佐证", fallback_keywords or ["图片"], 58))
+            elif suffix in PDF_EXTS:
+                intents.append(("上传PDF佐证", fallback_keywords or ["PDF"], 52))
+        if not intents:
             continue
         intent, keywords, score = max(intents, key=lambda item: item[2])
-        if str(material.review_status or "") in {"approved", "verified"}:
+        if str(material.review_status or "") in {"approved", "verified", "passed"}:
             score += 5
         rows.append(
             {
@@ -2962,6 +2976,7 @@ def _appendix_image_material_candidates(materials: list[Material], max_candidate
                 "intent": intent,
                 "keywords": keywords,
                 "score": score,
+                "source_type": source_type,
             }
         )
     rows.sort(key=lambda item: item["score"], reverse=True)
