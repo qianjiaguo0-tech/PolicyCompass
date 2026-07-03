@@ -1122,20 +1122,99 @@ def _image_targets_for_report(targets: list[dict[str, Any]]) -> list[dict[str, A
     return rows
 
 
+def _trusted_material_roots() -> list[Path]:
+    roots: list[Path] = []
+    for root in (
+        Path(settings.UPLOAD_DIR),
+        ROOT_DIR / "uploads",
+        ROOT_DIR / "data",
+        ROOT_DIR,
+    ):
+        try:
+            resolved = root.resolve()
+        except Exception:
+            continue
+        # Never trust the filesystem root as an attachment boundary.
+        if str(resolved) in {resolved.anchor, "/", "\\"}:
+            continue
+        if resolved not in roots:
+            roots.append(resolved)
+    return roots
+
+
+def _is_trusted_material_path(path: Path, trusted_roots: list[Path]) -> bool:
+    for root in trusted_roots:
+        try:
+            path.relative_to(root)
+            return True
+        except ValueError:
+            continue
+    return False
+
+
+def _candidate_material_paths(raw_path: str) -> list[Path]:
+    raw = str(raw_path or "").strip()
+    if not raw:
+        return []
+
+    normalized = raw.replace("\\", "/")
+    stripped = normalized.lstrip("./")
+    direct = Path(raw)
+    candidates: list[Path] = []
+    if direct.is_absolute():
+        candidates.append(direct)
+    else:
+        candidates.extend([Path.cwd() / direct, ROOT_DIR / direct, ROOT_DIR / stripped])
+
+    marker_value = f"/{stripped}"
+    if marker_value.startswith("/uploads/"):
+        suffix = stripped[len("uploads/") :]
+        candidates.extend([Path(settings.UPLOAD_DIR) / suffix, ROOT_DIR / "uploads" / suffix])
+    elif "/uploads/" in marker_value:
+        suffix = marker_value.split("/uploads/", 1)[1]
+        candidates.extend([Path(settings.UPLOAD_DIR) / suffix, ROOT_DIR / "uploads" / suffix])
+
+    if marker_value.startswith("/data/"):
+        suffix = stripped[len("data/") :]
+        candidates.append(ROOT_DIR / "data" / suffix)
+    elif "/data/" in marker_value:
+        suffix = marker_value.split("/data/", 1)[1]
+        candidates.append(ROOT_DIR / "data" / suffix)
+
+    unique: list[Path] = []
+    seen: set[str] = set()
+    for candidate in candidates:
+        try:
+            key = str(candidate.resolve())
+        except Exception:
+            key = str(candidate)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(candidate)
+    return unique
+
+
 def _resolve_uploaded_material_path(material: Material) -> Path | None:
     if not material.file_path:
         return None
-    upload_root = Path(settings.UPLOAD_DIR).resolve()
-    target = Path(material.file_path)
-    if not target.is_absolute():
-        target = target.resolve()
-    else:
-        target = target.resolve()
-    try:
-        target.relative_to(upload_root)
-    except ValueError:
-        return None
-    return target if target.is_file() else None
+    trusted_roots = _trusted_material_roots()
+    for candidate in _candidate_material_paths(str(material.file_path)):
+        try:
+            resolved = candidate.resolve()
+        except Exception:
+            continue
+        if not resolved.is_file():
+            continue
+        if _is_trusted_material_path(resolved, trusted_roots):
+            return resolved
+    return None
+
+
+def _appendix_debug(debug: list[dict[str, Any]] | None, **payload: Any) -> None:
+    if debug is None or len(debug) >= 120:
+        return
+    debug.append(payload)
 
 
 def _image_cache_key(value: Any) -> str:
@@ -1280,7 +1359,7 @@ def _prepared_image_for_material(
         }
     selected = _select_pdf_page_for_image(source_path, material, target, keywords or [])
     if not selected:
-        return None
+        selected = (0, "PDF page selection had no confident keyword match; rendered page 1 as fallback.", [])
     page_index, reason, matched_keywords = selected
     image_path = _render_pdf_page_to_image(
         source_path,
@@ -2914,11 +2993,23 @@ def _insert_images_into_cell(cell, decision: dict[str, Any]) -> int:
     return inserted
 
 
-def _appendix_image_material_candidates(materials: list[Material], max_candidates: int = 12) -> list[dict[str, Any]]:
+def _appendix_image_material_candidates(
+    materials: list[Material],
+    max_candidates: int = 12,
+    debug: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for material in materials:
         source = _image_source_for_material(material)
         if not source:
+            _appendix_debug(
+                debug,
+                event="skip_no_image_source",
+                material_id=material.id,
+                file_name=material.file_name,
+                file_path=material.file_path,
+                candidates=[str(item) for item in _candidate_material_paths(str(material.file_path or ""))[:6]],
+            )
             continue
         source_path, source_type = source
         material_text = "\n".join(
@@ -2934,6 +3025,13 @@ def _appendix_image_material_candidates(materials: list[Material], max_candidate
             if _clean_text(item)
         )
         if _is_finance_source_material(material, material_text):
+            _appendix_debug(
+                debug,
+                event="skip_finance_material",
+                material_id=material.id,
+                file_name=material.file_name,
+                resolved_path=str(source_path),
+            )
             continue
         compact = material_text.lower()
         intents: list[tuple[str, list[str], int]] = []
@@ -2966,10 +3064,27 @@ def _appendix_image_material_candidates(materials: list[Material], max_candidate
             elif suffix in PDF_EXTS:
                 intents.append(("上传PDF佐证", fallback_keywords or ["PDF"], 52))
         if not intents:
+            _appendix_debug(
+                debug,
+                event="skip_no_intent",
+                material_id=material.id,
+                file_name=material.file_name,
+                resolved_path=str(source_path),
+            )
             continue
         intent, keywords, score = max(intents, key=lambda item: item[2])
         if str(material.review_status or "") in {"approved", "verified", "passed"}:
             score += 5
+        _appendix_debug(
+            debug,
+            event="candidate",
+            material_id=material.id,
+            file_name=material.file_name,
+            resolved_path=str(source_path),
+            source_type=source_type,
+            intent=intent,
+            score=score,
+        )
         rows.append(
             {
                 "material": material,
@@ -2989,15 +3104,17 @@ def _append_image_evidence_appendix(
     max_items: int = 8,
     *,
     add_page_break: bool = True,
+    debug: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     try:
         from docx.enum.text import WD_ALIGN_PARAGRAPH
         from docx.shared import Inches
     except ImportError:
+        _appendix_debug(debug, event="skip_docx_import_error")
         return []
 
     appendix_items: list[dict[str, Any]] = []
-    for row in _appendix_image_material_candidates(materials):
+    for row in _appendix_image_material_candidates(materials, debug=debug):
         material = row["material"]
         target = {
             "target_id": f"appendix_{material.id}",
@@ -3007,10 +3124,36 @@ def _append_image_evidence_appendix(
         }
         prepared = _prepared_image_for_material(material, target, row["keywords"])
         if not prepared:
+            _appendix_debug(
+                debug,
+                event="skip_prepare_failed",
+                material_id=material.id,
+                file_name=material.file_name,
+                intent=row["intent"],
+                source_type=row.get("source_type"),
+            )
             continue
         image_path = Path(str(prepared.get("path") or ""))
         if not image_path.exists():
+            _appendix_debug(
+                debug,
+                event="skip_rendered_missing",
+                material_id=material.id,
+                file_name=material.file_name,
+                intent=row["intent"],
+                image_path=str(image_path),
+            )
             continue
+        _appendix_debug(
+            debug,
+            event="appendix_image_ready",
+            material_id=material.id,
+            file_name=material.file_name,
+            intent=row["intent"],
+            image_path=str(image_path),
+            source_type=prepared.get("source_type"),
+            page=prepared.get("page"),
+        )
         appendix_items.append(
             {
                 "intent": row["intent"],
@@ -3027,6 +3170,7 @@ def _append_image_evidence_appendix(
             break
 
     if not appendix_items:
+        _appendix_debug(debug, event="no_appendix_items")
         return []
 
     if add_page_break:
@@ -3048,7 +3192,14 @@ def _append_image_evidence_appendix(
         paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
         try:
             paragraph.add_run().add_picture(item["image_path"], width=Inches(5.5))
-        except Exception:
+        except Exception as exc:
+            _appendix_debug(
+                debug,
+                event="add_picture_failed",
+                file_name=item.get("file_name"),
+                image_path=item.get("image_path"),
+                error=_clean_text(exc, 160),
+            )
             continue
         keywords = [_clean_text(item) for item in item.get("matched_keywords") or [] if _clean_text(item)]
         if keywords:
@@ -3139,10 +3290,15 @@ def _append_docx_review_appendices(
 
     doc = Document(output_path)
     image_appendix = []
+    image_appendix_debug: list[dict[str, Any]] = []
     errors = []
     if not has_image_decisions:
         try:
-            image_appendix = _append_image_evidence_appendix(doc, materials)
+            image_appendix = _append_image_evidence_appendix(
+                doc,
+                materials,
+                debug=image_appendix_debug,
+            )
             if image_appendix:
                 doc.save(output_path)
         except Exception as exc:
@@ -3159,6 +3315,7 @@ def _append_docx_review_appendices(
     appended = bool(image_appendix or finance_count)
     report = {
         "image_appendix": image_appendix,
+        "image_appendix_debug": image_appendix_debug,
         "finance_review_items": finance_items,
         "appended": appended,
     }
@@ -3190,6 +3347,7 @@ def _write_docx_appendix_package(
     )
 
     image_appendix: list[dict[str, Any]] = []
+    image_appendix_debug: list[dict[str, Any]] = []
     errors: list[str] = []
     if not has_image_decisions:
         try:
@@ -3197,6 +3355,7 @@ def _write_docx_appendix_package(
                 doc,
                 materials,
                 add_page_break=False,
+                debug=image_appendix_debug,
             )
         except Exception as exc:
             errors.append(f"图片附件包生成失败：{exc}")
@@ -3216,6 +3375,7 @@ def _write_docx_appendix_package(
     appended = bool(image_appendix or finance_count)
     report: dict[str, Any] = {
         "image_appendix": image_appendix,
+        "image_appendix_debug": image_appendix_debug,
         "finance_review_items": finance_items,
         "appended": appended,
         "has_image_targets": bool(has_image_targets),
@@ -3665,6 +3825,7 @@ def _write_docx_cloud_style(
         _cloud_set_cell(cells[3], "√" if item["files"] else "")
 
     image_appendix: list[dict[str, Any]] = []
+    image_appendix_debug: list[dict[str, Any]] = []
     image_appendix_error = ""
     try:
         image_appendix = _append_image_evidence_appendix(
@@ -3672,6 +3833,7 @@ def _write_docx_cloud_style(
             materials,
             max_items=12,
             add_page_break=True,
+            debug=image_appendix_debug,
         )
     except Exception as exc:
         image_appendix_error = _clean_text(exc, 240)
@@ -3688,6 +3850,7 @@ def _write_docx_cloud_style(
         "matched_material_items": matched_count,
         "image_appendix_items": len(image_appendix),
         "image_appendix": image_appendix,
+        "image_appendix_debug": image_appendix_debug,
     }
     if image_appendix_error:
         report["image_appendix_error"] = image_appendix_error
